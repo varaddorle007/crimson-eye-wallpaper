@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The installer: one small .exe with the app inside. Per-user (no administrator rights), and it is also the
+       uninstaller: Settings > Apps > Crimson Eye > Uninstall runs it again with /uninstall.
+       windows/build.sh builds the app first, zips it to payload.zip, then builds this. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CrimsonEye-Setup</AssemblyName>
+    <RootNamespace>CrimsonEyeSetup</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>Crimson Eye</Product>
+    <Company>Crimson Eye contributors</Company>
+    <Copyright>MIT License</Copyright>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <PayloadZip Condition="'$(PayloadZip)' == ''">payload.zip</PayloadZip>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(PayloadZip)" LogicalName="payload.zip" />
+    <EmbeddedResource Include="..\assets\app.ico" LogicalName="app.ico" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+</Project>

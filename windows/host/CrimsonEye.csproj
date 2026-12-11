@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Crimson Eye for Windows: a tiny .NET Framework 4.8 host (ships with Windows 10/11) around the
+       Microsoft Edge WebView2 runtime (also ships with Windows 11 and current Windows 10).
+       It builds on macOS, Linux and Windows:  dotnet build -c Release  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CrimsonEye</AssemblyName>
+    <RootNamespace>CrimsonEye</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>Crimson Eye</Product>
+    <Company>Crimson Eye contributors</Company>
+    <Copyright>MIT License</Copyright>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" />
+    <Reference Include="System.Web.Extensions" />
+    <EmbeddedResource Include="..\assets\app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+</Project>

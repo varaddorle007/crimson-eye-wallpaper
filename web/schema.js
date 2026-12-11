@@ -152,5 +152,5 @@
   const DEFAULTS = {};
   for (const g of SCHEMA) for (const it of g.items) if (it.t !== 'action') DEFAULTS[it.k] = it.def;
 
-  root.CE_SCHEMA = { PATTERNS, STYLES, THEMES, DIM_THEMES, SCHEMA, DEFAULTS, VERSION: '1.0.0' };
+  root.CE_SCHEMA = { PATTERNS, STYLES, THEMES, DIM_THEMES, SCHEMA, DEFAULTS, VERSION: '1.0.1' };
 })(typeof window !== 'undefined' ? window : globalThis);

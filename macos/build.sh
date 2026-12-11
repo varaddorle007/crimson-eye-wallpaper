@@ -14,7 +14,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "› compiling (arm64 + x86_64)"
 for arch in arm64 x86_64; do
-  swiftc -O -whole-module-optimization -target "$arch-apple-macos11.0" \
+  swiftc -O -whole-module-optimization -target "$arch-apple-macos13.0" \
     -framework Cocoa -framework WebKit -framework ServiceManagement \
     main.swift -o "$TMP/CrimsonEye-$arch"
 done

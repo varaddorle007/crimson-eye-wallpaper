@@ -27,18 +27,28 @@ Get the file for your system from the [**latest release**](https://github.com/va
 
 ### macOS
 
-1. Open `CrimsonEye-macOS.dmg` and drag **Crimson Eye** onto **Applications**.
-2. Open it from Applications. The first time macOS may say it can't verify the developer (the app is not
-   notarised): **right-click the app → Open → Open**. You only do this once. If there is no Open button, go to
-   *System Settings → Privacy & Security* and choose **Open Anyway**.
-3. The eye appears behind your desktop icons. There is no Dock icon: everything lives in the **eye icon in the
-   menu bar** (Settings…, patterns, the seal, a hundred eyes, the other dimension, the ultimate, number of eyes,
-   sound, pause, **Open at Login**, Quit).
+1. Open `CrimsonEye-macOS.dmg` and drag **Crimson Eye** onto **Applications**. (If you just double-click the app
+   inside the disk image instead, it offers to move itself to Applications for you.)
+2. Open it from Applications, Launchpad or Spotlight. The first time macOS may say it can't verify the developer
+   (the app is not notarised): **right-click the app → Open → Open**. You only do this once. If there is no Open
+   button, go to *System Settings → Privacy & Security* and choose **Open Anyway**.
+3. The eye appears behind your desktop icons, and the **app window** opens: a live preview of the eye with every
+   setting beside it. macOS shows "Login Item Added": from now on **the wallpaper starts by itself every time you
+   log in**, silently, with no window.
 
-To remove it: menu-bar eye → Quit, then drag the app from Applications to the Bin.
+How it behaves
+- **The wallpaper is always on**: it starts at every login. The **eye icon in the menu bar** controls it any time
+  (settings, patterns, the seal, a hundred eyes, the other dimension, the ultimate, number of eyes, sound, pause,
+  **Open at Login**, Quit).
+- **The app is only there when you want it**: opening Crimson Eye from Launchpad or Spotlight shows its window (and
+  a Dock icon while it's open). Close the window and the wallpaper keeps running. Quit (⌘Q or the menu bar) stops
+  the wallpaper until your next login.
+- Don't want it at login? Menu-bar eye → untick **Open at Login**. It stays off until you tick it again.
+
+To remove it: menu-bar eye → untick Open at Login, Quit, then drag the app from Applications to the Bin.
 
 Notes
-- Built for macOS 11 and newer (Open at Login needs macOS 13). Developed and tested on current macOS only.
+- Built for macOS 13 (Ventura) and newer. Developed and tested on current macOS only.
 - Clicks reach the wallpaper when you click bare desktop. Clicks on windows, the Dock or widgets are left alone.
 - With **Stage Manager** or "Click wallpaper to reveal desktop" (macOS 14+) turned on, macOS itself moves windows
   aside when you click the wallpaper. Turn that off in *System Settings → Desktop & Dock* if it gets in the way.
@@ -54,6 +64,9 @@ Notes
 3. The eye appears behind your desktop icons on every monitor. A small eye icon in the **system tray** (near the
    clock; it may be in the ^ overflow) holds everything: Settings…, patterns, seal, a hundred eyes, other
    dimension, ultimate, eyes 1–10, sound, pause, start with Windows, Troubleshooting, Quit.
+
+Starting from the Start menu opens the app window (settings and live preview); at logon Windows starts it silently,
+so the wallpaper is simply there.
 
 To remove it: *Settings → Apps → Installed apps → Crimson Eye → Uninstall* (it asks whether to delete your
 settings too). Silent install/uninstall for IT use: `CrimsonEye-Setup.exe /S` (add `/nostartup` and/or
@@ -75,7 +88,7 @@ free download: <https://developer.microsoft.com/microsoft-edge/webview2/> (choos
 
 Unzip `CrimsonEye-Windows-portable.zip` anywhere and run `CrimsonEye.exe`. Settings are kept in
 `%APPDATA%\CrimsonEye`. Add `--window` to run as a plain window at the bottom of the stack instead of embedding
-behind the icons, and `--background` to start without opening Settings the first time.
+behind the icons, and `--background` to start without opening the settings window.
 
 ### Windows — Lively Wallpaper (free)
 

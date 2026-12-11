@@ -124,14 +124,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        let atLogin = launchedAtLogin()
+        dlog("launch: atLogin=\(atLogin) path=\(Bundle.main.bundlePath)")
+        buildMainMenu()
         buildWalls()
         buildMenu()
         startInput()
         observeSystem()
-        if UserDefaults.standard.object(forKey: "firstRunDone") == nil {
-            UserDefaults.standard.set(true, forKey: "firstRunDone")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.openSettings() }
+        ensureLoginItem()
+        // Two ways to start: at login the wallpaper just appears, silently. Opening the app yourself (Launchpad,
+        // Spotlight, Finder, the disk image) is you wanting its window, so the Settings window comes up too.
+        if !atLogin {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                if !self.installedLocation && !UserDefaults.standard.bool(forKey: "declinedInstall") && self.offerInstall() { return }
+                self.openSettings()
+            }
         }
+    }
+
+    // Start-up and installation -------------------------------------------------
+    /// True when macOS started the app because it is a login item (or it was started with --background).
+    func launchedAtLogin() -> Bool {
+        if CommandLine.arguments.contains("--background") { return true }
+        guard let ev = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        return ev.eventID == AEEventID(kAEOpenApplication)
+            && ev.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+    }
+
+    var installedLocation: Bool {
+        let p = Bundle.main.bundlePath
+        return p.hasPrefix("/Applications/") || p.hasPrefix(NSHomeDirectory() + "/Applications/")
+    }
+
+    /// The wallpaper is meant to always be there after you log in, so it registers itself as a login item
+    /// (once it lives in Applications) and stays registered unless you turn "Open at Login" off yourself.
+    func ensureLoginItem() {
+        guard installedLocation, !UserDefaults.standard.bool(forKey: "loginOptOut") else { return }
+        let svc = SMAppService.mainApp
+        dlog("login item status: \(svc.status.rawValue)")
+        if svc.status == .notRegistered || svc.status == .notFound {
+            do { try svc.register() } catch { dlog("login item register failed: \(error)") }
+        }
+    }
+
+    /// Offers to copy the app into Applications (so Launchpad, Spotlight and the login item all find it), then
+    /// opens that copy. Returns true when the app is moving and this copy is quitting.
+    func offerInstall() -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Move Crimson Eye to your Applications folder?"
+        a.informativeText = "From there it starts by itself every time you log in, and you can open its settings any time from Launchpad or Spotlight."
+        a.addButton(withTitle: "Move to Applications")
+        a.addButton(withTitle: "Not Now")
+        guard a.runModal() == .alertFirstButtonReturn else {
+            UserDefaults.standard.set(true, forKey: "declinedInstall")
+            return false
+        }
+        let src = URL(fileURLWithPath: Bundle.main.bundlePath)
+        let dst = URL(fileURLWithPath: "/Applications/Crimson Eye.app")
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: dst.path) { try fm.trashItem(at: dst, resultingItemURL: nil) }
+            try fm.copyItem(at: src, to: dst)
+        } catch {
+            let e = NSAlert()
+            e.messageText = "Could not copy Crimson Eye to Applications"
+            e.informativeText = "\(error.localizedDescription)\n\nYou can drag it there yourself in Finder."
+            e.runModal()
+            return false
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: dst, configuration: cfg) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+        return true
+    }
+
+    // The app's own menu bar (shown while its window is open) ---------------------
+    func buildMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(); main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Crimson Eye", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Settings…", #selector(openSettings), ","))
+        let login = item("Open at Login", #selector(toggleLogin), ""); login.tag = 8; appMenu.addItem(login)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Crimson Eye", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Quit Crimson Eye (stops the wallpaper)", #selector(quit), "q"))
+        appItem.submenu = appMenu
+        let winItem = NSMenuItem(); main.addItem(winItem)
+        let win = NSMenu(title: "Window")
+        win.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        win.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winItem.submenu = win
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = win
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleLogin) { item.state = SMAppService.mainApp.status == .enabled ? .on : .off }
+        return true
     }
 
     // Windows ------------------------------------------------------------------
@@ -299,9 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let snd = item("Sound", #selector(toggleSound), ""); snd.tag = 5; m.addItem(snd)
         m.addItem(.separator())
         let pause = item("Pause Wallpaper", #selector(togglePause), "p"); pause.tag = 7; m.addItem(pause)
-        if #available(macOS 13.0, *) {
-            let login = item("Open at Login", #selector(toggleLogin), ""); login.tag = 8; m.addItem(login)
-        }
+        let login = item("Open at Login", #selector(toggleLogin), ""); login.tag = 8; m.addItem(login)
         m.addItem(.separator())
         m.addItem(item("Quit Crimson Eye", #selector(quit), "q"))
         statusItem.menu = m
@@ -318,7 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let sound = (d["sound"] as? Bool) ?? true
         menu.item(withTag: 5)?.state = sound ? .on : .off
         menu.item(withTag: 7)?.state = userPaused ? .on : .off
-        if #available(macOS 13.0, *) { menu.item(withTag: 8)?.state = SMAppService.mainApp.status == .enabled ? .on : .off }
+        menu.item(withTag: 8)?.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
     func action(_ name: String) {
@@ -346,11 +439,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         UserDefaults.standard.set(userPaused, forKey: kPausedKey)
         applyPause()
     }
-    @available(macOS 13.0, *)
     @objc func toggleLogin() {
         do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+                UserDefaults.standard.set(true, forKey: "loginOptOut")      // you turned it off: stay off
+            } else {
+                UserDefaults.standard.set(false, forKey: "loginOptOut")
+                try SMAppService.mainApp.register()
+            }
         } catch {
             let a = NSAlert()
             a.messageText = "Could not change the login item"
@@ -361,8 +458,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     @objc func quit() { NSApp.terminate(nil) }
 
     // Settings window ----------------------------------------------------------
+    /// Brings the app and its window to the front. macOS may refuse to activate an app that was started in the
+    /// background (login, a script), so the window is also ordered front by force.
+    func raise(_ w: NSWindow) {
+        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
+        w.makeKeyAndOrderFront(nil)
+        w.orderFrontRegardless()
+    }
+
     @objc func openSettings() {
-        if let w = settingsWindow { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); return }
+        if let w = settingsWindow { if w.isMiniaturized { w.deminiaturize(nil) }; raise(w); return }
         let rect = NSRect(x: 0, y: 0, width: 1200, height: 740)
         let w = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.title = "Crimson Eye — Settings"
@@ -380,8 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         settingsWindow = w
         settingsWeb = wv
         NSApp.setActivationPolicy(.regular)                         // show in the Dock and app switcher while open
-        NSApp.activate(ignoringOtherApps: true)
-        w.makeKeyAndOrderFront(nil)
+        raise(w)
     }
     func windowWillClose(_ n: Notification) {
         guard let w = n.object as? NSWindow, w === settingsWindow else { return }

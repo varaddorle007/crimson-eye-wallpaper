@@ -155,8 +155,10 @@ namespace CrimsonEye
 
             BuildWalls();
             StartInput();
-            if (Store.FirstRun && !background) { Store.SetHost("firstRunDone", true); ui.Post(_ => OpenSettings(), null); }
-            else if (Store.FirstRun) Store.SetHost("firstRunDone", true);
+            // Started by Windows at logon (--background): the wallpaper just appears. Started by you (Start menu, the
+            // installer's "start it" box, a second launch): you want the app's window, so Settings opens too.
+            if (!background) ui.Post(_ => OpenSettings(), null);
+            if (Store.FirstRun) Store.SetHost("firstRunDone", true);
         }
 
         public void ReportWebViewProblem(Exception ex)

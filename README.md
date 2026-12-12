@@ -113,7 +113,7 @@ All settings appear in its properties panel. Make sure *Settings → General →
 | Input | Default action (changeable in Settings → Interaction) |
 | --- | --- |
 | Move the mouse | The eye follows the cursor (with more than one eye, every eye does) |
-| Click | The iris spins up fast and morphs into the next pattern |
+| Click | The iris spins up and morphs into the next pattern, then strikes: two impact frames struck like a drum (rim, then skin), a blast of text flung out of the eye, letters knocked loose |
 | Double-click | Summon the seal |
 | Right-click | A hundred eyes open around you |
 | **Middle-click** (mouse wheel) | **Fall into the eye: the other dimension.** It stays until you middle-click again |
@@ -129,8 +129,10 @@ Middle-click and the camera dives into the pupil, then you are falling down a tu
 iris. The walls carry your selected pattern, eyes in the walls watch you with the same pattern, and at the far
 end the iris itself waits. Move the cursor to steer, click to lunge forward, scroll to fly faster or back,
 right-click to make every wall eye open at once, and use the ultimate in there too. Middle-click again to burst
-back out through the far iris: you arrive home still in the other world's colours, then the eye's own colour
-floods back out of the pupil in a shimmering wave. The dimension has its own colour presets (Settings →
+back out through the far iris: you arrive home seeing the world the way that eye saw it, upside down and in
+negative, washed in the other world's colour, and hear it muffled while a glass chord plays backwards. Then every
+character turns back over like the cards of a departures board, row by row out from the eye, riffling through
+letters and clacking as it lands home, and the world's sound clears as it goes. The dimension has its own colour presets (Settings →
 Other dimension), including **Same as the eye**.
 
 ## Settings

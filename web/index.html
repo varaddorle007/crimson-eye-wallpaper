@@ -130,6 +130,24 @@ void main() {
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
+// Coming home from the other world, every text cell turns over like a card on a departures
+// board: first the far side (our world as the other eye saw it), then a riffle of random
+// letters, then home. Both passes need the same timing: pass A to pick what the cell shows,
+// pass B to draw the card narrowing as it turns edge-on.
+const FLIP_GLSL = `
+uniform vec4 uFlip;                               // centre (px), seconds since it began (z < 0: off), unused
+const float FLIP_N = 3.0, FLIP_DT = 0.065;        // cards per cell, seconds per card
+float flipS(vec2 cell, vec2 cpx) {                // how far this cell has turned, in cards: < 0 not yet, >= FLIP_N home
+  if (uFlip.z < 0.0) return 99.0;
+  // Row by row, like a departures board: each row of text turns over from the eye's column out to
+  // both edges, and the rows further from the eye start later, each with a lag of its own.
+  vec2 d = abs(cpx - uFlip.xy) / max(max(uFlip.xy, uRes - uFlip.xy), vec2(1.0));
+  float r = 0.58 * d.x + 0.42 * d.y + 0.07 * hash12(vec2(cell.y, 7.3)) * smoothstep(0.0, 0.08, d.y);
+  float t0 = 0.42 + 1.3 * pow(r, 1.3) + 0.015 * hash12(cell * 1.37 + 4.1);   // the eye at once, then rolling out
+  return (uFlip.z - t0) / FLIP_DT;
+}`;
+const FLIP_TOTAL = 2.4;                           // seconds until the last card has landed
+
 const FS_A = `#version 300 es
 precision highp float;
 precision highp int;
@@ -154,7 +172,8 @@ uniform float uDrip, uTopY;
 uniform vec4 uTearX, uTearL, uTearH, uTearS;
 uniform vec4 uEyeP[10], uEyeQ[10];
 uniform float uDim, uExitR, uTunFade, uDimT, uWallEyes, uDimDen, uDimUlt;
-uniform vec3 uCWave;                              // colour coming home: centre xy, radius (z < 0: off)
+uniform vec4 uStrike;                             // a click's strike: seconds since (x < 0: off), strength, id, impact frame
+uniform float uDirOK;                             // the glyph atlas has the four line glyphs (dash, slash, bar, backslash)
 uniform vec2 uDimVP;
 uniform vec3 uZoom;                              // zoom into / out of the world: centre xy, scale          // eye cluster: (x, y, scale, tilt) and (gaze x, gaze y, openness, pattern offset)
 uniform vec3 uPIris, uPSclera, uPVein, uPBg, uPInk, uPGlow;      // the eye's palette
@@ -175,6 +194,7 @@ float gSoft;
 
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float hash13(vec3 p3) { p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
+${FLIP_GLSL}
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
@@ -862,45 +882,26 @@ vec3 tunnel(vec2 p, float aa) {
   return col;
 }
 
+float gFront;                                     // this cell still shows the far side of its card
+
 vec3 world(vec2 p, float aa) {
   vec2 q = uZoom.xy + (p - uZoom.xy) / uZoom.z;
-  float qa = aa / uZoom.z, pal0 = 0.0, e = 0.0;
-  int passes = 1;
-  vec3 add = vec3(0.0);
-  float front = 0.0;
-  if (uDim > 0.5) {                              // the other world, and our world seen through the opening, wear its colours
+  float qa = aa / uZoom.z, front = gFront;
+  if (uDim > 0.5) {                              // the other world; through its exit, ours, as that eye sees it
     usePal(1.0);
     float r = length(p - uDimVP);
     if (r > uExitR) return tunnel(p, aa) * uTunFade + uGlowCol * exp(-(r - uExitR) * 16.0) * step(0.001, uExitR) * 0.9;
-    pal0 = 1.0;
-  } else if (uCWave.z > -0.5) {
-    // Home again: the eye's own colour ignites in the pupil and floods out like ink through water,
-    // running ahead along every bright line, the front rippling like a lens, echoes following.
-    vec2 dv = p - uCWave.xy;
-    float r = length(dv);
-    vec2 dn = dv / max(r, 1e-4);
-    float wob = (vnoise(dn * 1.8 + vec2(uTime * 0.7, 3.1)) - 0.5) * 0.34 + (vnoise(dn * 5.0 - vec2(2.0, uTime * 1.3)) - 0.5) * 0.14;
-    e = r - uCWave.z * (1.0 + wob * smoothstep(0.05, 0.3, uCWave.z));
-    front = exp(-e * e / 0.004);
-    float echo = exp(-pow(e + 0.2, 2.0) / 0.002) * 0.55 + exp(-pow(e + 0.42, 2.0) / 0.002) * 0.3;
-    q = p + dn * (0.04 * front * sin(e * 80.0) + 0.012 * echo * sin(e * 120.0));
-    qa = aa;
-    if (e > 0.3) pal0 = 1.0;
-    else if (e > -0.3) { pal0 = 1.0; passes = 2; }
-    vec3 film = 0.55 + 0.45 * cos(TAU * (e * 4.0 - uTime * 0.8 + vec3(0.0, 0.33, 0.67)));   // oil-film sheen
-    add = film * (front * 0.55 + echo * 0.35) + uPGlow * exp(-r * r / 0.012) * exp(-uCWave.z * 5.0) * 1.4;   // and a spark in the pupil
+    front = 1.0;
   }
-  vec3 c0 = vec3(0.0), c1 = vec3(0.0);
-  for (int i = 0; i < passes; i++) {              // near the front both worlds' colours are drawn, then blended
-    usePal(i == 0 ? pal0 : 0.0);
-    vec3 c = scene(q, qa);
-    if (i == 0) c0 = c; else c1 = c;
+  if (front > 0.5) q.y = 2.0 * uEyeC.y - q.y;    // upside down, the way a lens throws the world onto a retina
+  usePal(0.0);
+  vec3 c = scene(q, qa);
+  if (front > 0.5) {                             // and in negative: light turns to ink, the dark burns pale
+    vec3 n = clamp(1.0 - c * 1.25, 0.0, 1.0);
+    vec3 tint = mix(vec3(1.0), uQGlow / max(max(uQGlow.r, max(uQGlow.g, uQGlow.b)), 1e-3), 0.3);
+    c = n * n * tint * (0.55 + 0.45 * (0.5 * gSoft + 0.5 * exp(-dot(p, p) * 0.08)));
   }
-  if (passes == 2) {
-    float L = dot(c0, vec3(0.3, 0.59, 0.11));
-    c0 = mix(c0, c1, 1.0 - smoothstep(-0.05, 0.05, e - 0.3 * smoothstep(0.06, 0.45, L)));   // bright lines carry the colour first
-  }
-  return c0 + add * (0.35 + 0.65 * dot(c0, vec3(0.3, 0.59, 0.11)) + 0.4 * front);
+  return c;
 }
 
 float lumOf(vec3 c) { return max(c.r, max(c.g, c.b)) * 0.72 + dot(c, vec3(0.3333)) * 0.28; }
@@ -918,10 +919,27 @@ vec3 finalize(vec3 c, vec2 p) {
 
 const float BAYER[8] = float[8](0.0, 4.0, 6.0, 2.0, 1.0, 5.0, 7.0, 3.0);
 
+float lineCode(vec2 n) {                          // a stroke lying along direction n, in the current style
+  float ea = mod(degrees(atan(n.y, n.x + 1e-5)), 180.0);
+  if (uStyle <= 4) return uDirOK > 0.5 ? uDirBase + ((ea < 22.5 || ea >= 157.5) ? 0.0 : (ea < 67.5 ? 1.0 : (ea < 112.5 ? 2.0 : 3.0))) : uRampN - 1.0;
+  if (uStyle == 7) return mod(floor((ea + 11.25) / 22.5), 8.0) * 32.0 + 22.0;
+  return 255.0;
+}
+float randCode(float h, float lo) {               // a visible letter picked by h, from the lo..1 part of the ramp
+  if (uStyle <= 4) { float a = max(2.0, floor(lo * uRampN)); return min(uRampN - 1.0, a + floor(h * max(uRampN - a, 1.0))); }
+  if (uStyle == 6) return 1.0 + floor(h * 254.0);
+  if (uStyle == 7) return floor(h * 8.0) * 32.0 + 8.0 + floor(fract(h * 37.0) * 14.0);
+  return 80.0 + floor(h * 170.0);
+}
+
 void main() {
   vec2 cell = floor(gl_FragCoord.xy);
   float rowTop = uGrid.y - 1.0 - cell.y;
+  vec2 cid = vec2(cell.x, rowTop);               // column, and row from the top: the numbering pass B uses too
   float tq = floor(uTime * 16.0);
+  float fs = flipS(cid, uOff + (cid + 0.5) * uCell);
+  float card = clamp(floor(fs + 0.5), 0.0, FLIP_N);   // which card faces us: 0 the far side, then letters, FLIP_N home
+  gFront = card < FLIP_N - 0.5 ? 1.0 : 0.0;     // the riffle is printed on the far side's cards; only the last lands home
   float shift = 0.0;
   if (uGlitch > 0.002) {                         // scanline / block displacement
     if (hash12(vec2(rowTop, tq)) < uGlitch * 0.12) shift += (hash12(vec2(rowTop + 0.37, tq + 7.0)) - 0.5) * uGlitch * 24.0;
@@ -931,8 +949,40 @@ void main() {
   vec2 px = vec2(uOff.x + (cell.x + 0.5 + shift) * uCell.x, uOff.y + (rowTop + 0.5) * uCell.y);
   vec2 p0 = vec2(px.x - 0.5 * uRes.x, 0.5 * uRes.y - px.y) / uUnit + uShake;
   float aa = 0.35 * uCell.y / uUnit;
-  gSoft = softField(p0);
   vec2 cu = uCell / uUnit;
+  // A click's strike opens on impact frames: two flat tones, with focus lines converging on the eye.
+  // Then a blast runs through the type itself: it shoves the letters outward, throws streaks of
+  // text out of the eye like debris, each at its own speed, and knocks the letters behind it loose
+  // for a moment.
+  float sFront = 0.0, sKnock = 0.0, sLine = 0.0;
+  vec2 sN = vec2(1.0, 0.0);
+  if (uStrike.x >= 0.0 && uDim < 0.5) {
+    float k = uStrike.x, m = min(k, 0.11) + 1.8 * max(k - 0.11, 0.0);   // after the impact frames, the debris moves fast
+    vec2 d = p0 - uEyeC;
+    float r = length(d);
+    sN = d / max(r, 1e-4);
+    float R = 0.3 + 3.4 * (1.0 - exp(-m * 1.6));              // fast, then dragging
+    float w = 0.1 + 0.14 * m;
+    float e = (r - R) / w;
+    float fade = exp(-m * 1.25) * uStrike.y * smoothstep(0.07, 0.12, k);  // it breaks loose as the impact frames end
+    p0 -= sN * (-e * exp(0.5 - 0.5 * e * e)) * 0.05 * fade;   // pushed ahead of the front, pulled in behind it
+    float ang = atan(sN.y, sN.x + 1e-5) + PI;
+    float sj = floor(ang / TAU * 120.0);
+    float h1 = hash12(vec2(sj, uStrike.z)), h2 = hash12(vec2(sj, uStrike.z + 5.3));
+    float sa = (sj + 0.5 + 0.5 * (h2 - 0.5)) / 120.0 * TAU;
+    float along = (R * (0.74 + 0.5 * h1) - r) / ((0.08 + 0.6 * m) * (0.4 + 0.9 * h2));    // 0 at a streak's head, 1 at its tail
+    sFront = step(fract(h1 * 7.31 + h2), 0.7) * step(0.0, along) * step(along, 1.0) * step(r * abs(sin(ang - sa)), (0.55 + 0.5 * step(0.8, h2)) * cu.x)
+           * (1.0 - 0.65 * along) * fade;
+    sKnock = smoothstep(0.5, -1.5, e) * smoothstep(-14.0, -3.0, e) * fade;
+    if (uStrike.w > 0.5) {
+      float li = floor(ang / TAU * 72.0);
+      float la = (li + 0.5 + 0.7 * (hash12(vec2(li, uStrike.z + 7.7)) - 0.5)) / 72.0 * TAU;
+      float rin = 0.55 + 1.1 * hash12(vec2(li, uStrike.z + 1.3));
+      float th = cu.x * (0.3 + 0.4 * r) * smoothstep(rin, rin + 0.7, r);   // inked strokes: pointed inside, broad outside
+      sLine = step(hash12(vec2(li, uStrike.z + 3.1)), 0.6) * step(r * abs(sin(ang - la)), th);
+    }
+  }
+  gSoft = softField(p0);
   float rows = float(uSamples / 2);
   vec3 acc = vec3(0.0);
   float ls[8];
@@ -947,6 +997,12 @@ void main() {
   vec3 col = acc / float(uSamples);
   col *= 1.0 + uFlash * 1.1;
   col += uGlowCol * uFlash * 0.22 * exp(-dot(p0, p0) * 0.5);
+  if (uStrike.w > 0.5) {                         // impact frame: two flat tones, nothing between
+    float hi = step(0.2, lumOf(col));
+    if (uStrike.w < 1.5) col = mix(uPIris * 0.95, vec3(0.0), max(hi, sLine));       // the eye goes black on a field of red
+    else col = max(mix(uPGlow, vec3(1.0), 0.6) * hi * 1.1, uPGlow * sLine);         // the eye burns white on black
+  }
+  if (sFront > 0.01) col = mix(col, mix(uPIris, vec3(1.0), 0.5 * sFront), min(sFront * 1.3, 1.0));   // white-hot heads, red tails
   float L = clamp(lumOf(col), 0.0, 1.0);
 
   float ph = hash12(cell * 0.73 + 5.1);
@@ -981,8 +1037,16 @@ void main() {
   } else {                                       // dots and pixels: just the level
     code = floor(clamp(L + dither * 0.5, 0.0, 1.0) * 255.0);
   }
+  // Written over whatever the cell would show: the riffle of a turning card, the strike's marks.
+  bool riffle = card > 0.5 && card < FLIP_N - 0.5;
+  if (riffle) code = randCode(hash12(cid * 0.71 + vec2(card * 13.1, 2.9)), 0.45);
+  else if ((uStrike.w > 1.5 && sLine > 0.5) || sFront > 0.05) code = lineCode(sN);
+  bool knocked = !riffle && sFront <= 0.05 && sKnock > 0.01 && hash12(cid + vec2(tq * 0.37, tq + 11.0)) < sKnock * 0.32;
+  if (knocked) code = randCode(hash12(cid.yx + tq + 5.0), 0.0);
   float mx = max(col.r, max(col.g, col.b));
-  vec3 outc = (col / max(mx, 1e-3)) * mix(uShadeMin, 1.0, smoothstep(0.0, 0.85, L));
+  vec3 hue = mx > 0.004 ? col / mx : uPGlow / max(max(uPGlow.r, max(uPGlow.g, uPGlow.b)), 1e-3);
+  float shadeK = mix(uShadeMin, 1.0, smoothstep(0.0, 0.85, L));
+  vec3 outc = hue * (riffle ? max(shadeK, 0.6) : knocked ? max(shadeK, 0.5 * sKnock + 0.2) : shadeK);
   fragOut = vec4(outc, (code + 0.25) / 255.0);
 }`;
 
@@ -996,6 +1060,7 @@ uniform int uStyle;
 out vec4 fragOut;
 
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+${FLIP_GLSL}
 
 vec3 shade(vec2 fc) {
   vec2 cf = fc / uCell;
@@ -1006,6 +1071,12 @@ vec3 shade(vec2 fc) {
   ivec2 cs = ivec2(uCell);
   vec2 csz = uCell;
   vec2 lp = fc - cell * uCell;                   // position inside the cell, pixels
+  float fs = flipS(cell, uOff + (cell + 0.5) * uCell), sq = 1.0, edge = 0.0;
+  if (fs > 0.0 && fs < FLIP_N) {                 // a card mid-turn: it narrows to its edge, and darkens as it tilts
+    sq = abs(cos(3.14159265 * fract(fs)));
+    edge = (1.0 - smoothstep(0.0, 0.3, sq)) * step(abs(lp.y - 0.5 * csz.y), 0.75);
+    lp.y = 0.5 * csz.y + (lp.y - 0.5 * csz.y) / max(sq, 0.02);
+  }
   float m = 0.0;
   if (uStyle <= 4) {
     int cols = int(uAtlasCols);
@@ -1031,7 +1102,8 @@ vec3 shade(vec2 fc) {
     m = (lp.x > uGap && lp.y > uGap) ? 1.0 : 0.0;
   }
   if (uRaw > 0.5) m = 0.7;
-  return c.rgb * m;
+  m *= step(0.0, lp.y) * step(lp.y, csz.y - 0.001);
+  return c.rgb * max(m * (0.3 + 0.7 * sq), edge * 0.6);
 }
 
 void main() {
@@ -1207,7 +1279,7 @@ function buildGrid(cssW) {
       draw(glyphs, grid.atlasCols);
       uploadAtlas(cv);
     }
-    grid.cw = cw; grid.ch = ch; grid.dirBase = grid.rampN;
+    grid.cw = cw; grid.ch = ch; grid.dirBase = grid.rampN; grid.dirOK = glyphs && cs.edges ? 1 : 0;
     grid.edges = cs.edges && cfg.edges ? 1 : 0;
     grid.shade = cs.shade;
   } else {
@@ -1219,7 +1291,7 @@ function buildGrid(cssW) {
     else { cw = ch = Math.max(2, Math.round(base * 1.05)); grid.shade = 0.0; grid.gap = cw >= 5 ? 1 : 0; }
     const cv = document.createElement('canvas'); cv.width = cv.height = 1;
     uploadAtlas(cv);
-    grid.cw = cw; grid.ch = ch; grid.rampN = 1; grid.dirBase = 0; grid.edges = 0;
+    grid.cw = cw; grid.ch = ch; grid.rampN = 1; grid.dirBase = 0; grid.edges = 0; grid.dirOK = 0;
   }
 }
 
@@ -1333,7 +1405,7 @@ const st = {
   hbPh: 0, pulse: 0,
   fx: { morph: null, seal: null, dim: null, ult: null, eyes: null },
   dimOn: false, dimMix: 0, tunT: 0, tunV: 0, vp: { x: 0, y: 0, vx: 0, vy: 0 }, wallEyes: 0,
-  flash: 0, glitchKick: 0, shakeAmt: 0, shockT0: -10, sealStart: -10, sealHex: 0,
+  flash: 0, glitchKick: 0, shakeAmt: 0, shockT0: -10, strikeT0: -10, strikeS: 1, strikeN: 0, flipT0: null, flipU: [0, 0, -1, 1], sealStart: -10, sealHex: 0,
   tears: [], pool: 0, nextTear: 0, tearA: 0, flickT: -10, flickDur: 0, nextWatcher: 0, nextWhisper: 45, nextAmbEv: 10,
   watchers: [], lastAuto: 0,
   ptr: null, lastMove: 0, lastPtrT: 0,
@@ -1356,6 +1428,13 @@ function switchTo(m, mB, dur) {
 }
 
 function bumpRage(v) { if (cfg.rage) st.rage = Math.min(0.6, st.rage + v); }
+function strike(s) {                                 // during the ultimate, its own ring, as it always was
+  if (st.fx.ult) { st.shockT0 = st.time; return false; }
+  st.strikeT0 = st.time; st.strikeS = s; st.strikeN = (st.strikeN + 1) % 61;
+  if (st.dimOn) return false;                        // inside the eye the strike isn't drawn, so it isn't heard
+  Sound.strike(s); return true;
+}
+const strikes = () => !st.fx.ult && !st.dimOn;       // will the next strike be the new one (drawn and heard)?
 
 // Click: spin up hard, morph to the next pattern at full speed, spin down with a seal flash.
 function doMorph(dir = 1, target = null, spinOnly = false) {
@@ -1371,6 +1450,7 @@ function doMorph(dir = 1, target = null, spinOnly = false) {
   st.lastAuto = t;
   bumpRage(0.035);
   Sound.spin();
+  if (strikes()) Sound.prepStrike(1);
 }
 function randomPattern(excl) { let m; do { m = (Math.random() * NP) | 0; } while (m === excl); return m; }
 
@@ -1379,12 +1459,12 @@ function doSeal() {
   st.fx.seal = { t0: st.time, hit: false };
   bumpRage(0.06);
   Sound.seal();
+  if (strikes()) Sound.prepStrike(1.3);
   hudMsg('SEAL');
 }
 // The other dimension: the Hollow, inside the eye. Middle-click dives into the pupil; the next
 // middle-click flies out through the pupil at the far end of the tunnel.
 const DIM_COLOR_KEYS = ['dimWall', 'dimVein', 'dimEye', 'dimGlow'];
-const CWAVE = 1.9;                                  // seconds for the colour to flood back out after the other world
 const dpal = {};
 function dimPalette() {
   if (cfg.dimTheme === 'eye' || !cfg.dimTheme) {         // inside a red eye, everything is red
@@ -1642,9 +1722,10 @@ function runEffects(t, dt) {
     const up = smooth01(clamp(k / 0.28, 0, 1)), down = 1 - smooth01(clamp((k - 0.78) / 0.7, 0, 1));
     o.spin += 26 * up * down * m.dir;
     if (!m.switched && k >= 0.3) { m.switched = true; switchTo(m.to, m.toB); }
-    if (!m.sang && k >= 0.64) { m.sang = true; Sound.activate(st.modeA, st.stage); }
+    if (!m.inhaled && k >= 0.3) { m.inhaled = true; if (strikes()) Sound.inhale(0.72 - k); }
+    if (!m.sang && k >= 0.64) { m.sang = true; Sound.activate(st.modeA, st.stage, strikes()); }
     if (!m.sealed && k >= 0.72) {
-      m.sealed = true; st.sealStart = t; st.sealHex = st.modeA >= 6 ? 1 : 0; st.shockT0 = t;
+      m.sealed = true; st.sealStart = t; st.sealHex = st.modeA >= 6 ? 1 : 0; strike(1);
       st.flash = Math.max(st.flash, 0.55); st.glitchKick = Math.max(st.glitchKick, 0.45); st.shakeAmt = Math.max(st.shakeAmt, 0.012);
     }
     if (k < 0.32) st.glitchKick = Math.max(st.glitchKick, 0.22 * up);
@@ -1660,9 +1741,9 @@ function runEffects(t, dt) {
     o.lid += 0.16 * (k < 0.12 ? k / 0.12 : Math.exp(-(k - 0.12) * 1.4));
     o.pupil *= 1 - 0.45 * clamp(1 - Math.abs(k - 0.9) / 1.2, 0, 1);
     if (!s.hit && k >= 0.85) {
-      s.hit = true; st.shockT0 = t; st.sealStart = t; st.sealHex = 1;
+      s.hit = true; const heard = strike(1.3); st.sealStart = t; st.sealHex = 1;
       st.flash = Math.max(st.flash, 0.5); st.shakeAmt = Math.max(st.shakeAmt, 0.03); st.glitchKick = Math.max(st.glitchKick, 0.35);
-      Sound.sealHit();
+      if (!heard) Sound.sealHit();
     }
     if (k > 3.6) st.fx.seal = null;
   }
@@ -1696,7 +1777,8 @@ function runEffects(t, dt) {
         o.zoom = [st.vp.x, st.vp.y, 0.12 + 0.88 * g];
       } else {
         if (!dm.done) {
-          dm.done = true; st.dimOn = false; st.cwaveT0 = t;     // and the colour floods back out of the eye
+          dm.done = true; st.dimOn = false; st.flipT0 = t;      // and every cell of the world turns back over
+          Sound.flaps();
           st.flash = Math.max(st.flash, 0.25);
           hudMsg('SOMETHING FOLLOWED YOU', 2.6);
           Sound.setDim(false); setHudColor();
@@ -1745,8 +1827,8 @@ function runEffects(t, dt) {
       for (const w of st.watchers) if (w.fast) w.life = st.time - w.born;
     }
   }
-  if (st.cwaveT0 != null && !st.dimOn) {            // the colour comes home: the pupil gasps, the iris whirls
-    const ck = t - st.cwaveT0;
+  if (st.flipT0 != null && !st.dimOn) {             // as the cards start to turn, the pupil gasps and the iris whirls
+    const ck = t - st.flipT0 - 0.3;
     if (ck >= 0 && ck < 2.6) {
       o.pupil *= 1 + 0.55 * Math.exp(-ck * 2.0) * Math.cos(ck * 5.2);
       o.spin += 11 * Math.exp(-Math.max(0, ck - 0.32) * 1.7) * smooth01(clamp(ck / 0.32, 0, 1));
@@ -1945,6 +2027,7 @@ function draw() {
   const f2 = (n, a, b) => { const l = uA[n]; if (l) gl.uniform2f(l, a, b); };
   const f3 = (n, c) => { const l = uA[n]; if (l) gl.uniform3f(l, c[0], c[1], c[2]); };
   const i1 = (n, v) => { const l = uA[n]; if (l) gl.uniform1i(l, v); };
+  const f4 = (n, c) => { const l = uA[n]; if (l) gl.uniform4f(l, c[0], c[1], c[2], c[3]); };
   f2('uGrid', grid.cols, grid.rows); f2('uCell', grid.cw, grid.ch); f2('uRes', W, H); f2('uOff', grid.ox, grid.oy);
   f2('uShake', st.shake ? st.shake[0] : 0, st.shake ? st.shake[1] : 0);
   const cx = st.ptr ? (st.ptr.x * dpr - W / 2) / U : 0, cy = st.ptr ? (H / 2 - st.ptr.y * dpr) / U : 0;
@@ -1977,11 +2060,13 @@ function draw() {
   f1('uTopY', H / 2 / U);
   f1('uDim', st.dimOn ? 1 : 0); f1('uExitR', fx.exitR || 0); f1('uTunFade', fx.tunFade == null ? 1 : fx.tunFade);
   f1('uDimT', st.tunT); f2('uDimVP', st.vp.x, st.vp.y); f1('uWallEyes', st.wallEyes); f1('uDimDen', cfg.dimEyes); f1('uDimUlt', fx.dimUlt || 0);
-  { const k = st.time - (st.cwaveT0 == null ? -99 : st.cwaveT0);
-    const reach = Math.hypot(W / 2 / U, H / 2 / U) * 1.35 + 0.4;
-    // a beat of ignition in the pupil, then the burst, slowing as it reaches the edges
-    const R = k < 0.32 ? 0.12 * smooth01(k / 0.32) : 0.12 + (reach - 0.12) * (1 - Math.pow(1 - clamp((k - 0.32) / CWAVE, 0, 1), 2.3));
-    f3('uCWave', [0, 0, k >= 0 && k < CWAVE + 0.32 && !st.dimOn ? R : -1]); }
+  { const ex = W / 2 + geo.eyeC[0] * U, ey = H / 2 - geo.eyeC[1] * U;   // the cards turn over outward from the eye
+    const k = st.flipT0 == null || st.dimOn ? -1 : st.time - st.flipT0;
+    st.flipU = [ex, ey, k >= 0 && k < FLIP_TOTAL ? k : -1, 0];
+    f4('uFlip', st.flipU); }
+  { const k = st.time - st.strikeT0, on = k >= 0 && k < 0.8;     // two impact frames: white-hot, then black on red
+    f4('uStrike', [on ? k : -1, st.strikeS, st.strikeN, on ? (k < 0.055 ? 2 : k < 0.11 ? 1 : 0) : 0]); }
+  f1('uDirOK', grid.dirOK || 0);
   { const zl = uA.uZoom; if (zl) { const z = fx.zoom || [0, 0, 1]; gl.uniform3f(zl, z[0], z[1], z[2]); } }
   f1('uSigRot', st.sigRot); f1('uSpellScale', geo.spell);
   const bgI = cfg.bgIntensity;
@@ -2011,6 +2096,7 @@ function draw() {
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, atlasTex); gl.bindSampler(2, null);
   const b1 = (n, v) => { const l = uB[n]; if (l) gl.uniform1f(l, v); };
   const b2 = (n, a, b) => { const l = uB[n]; if (l) gl.uniform2f(l, a, b); };
+  if (uB.uFlip) gl.uniform4f(uB.uFlip, st.flipU[0], st.flipU[1], st.flipU[2], st.flipU[3]);
   if (uB.uCells) gl.uniform1i(uB.uCells, 0);
   if (uB.uCellsL) gl.uniform1i(uB.uCellsL, 1);
   if (uB.uAtlas) gl.uniform1i(uB.uAtlas, 2);
@@ -2070,9 +2156,13 @@ const Sound = {
     const comp = c.createDynamicsCompressor();
     comp.threshold.value = -14; comp.ratio.value = 6; comp.attack.value = 0.003; comp.release.value = 0.25;
     this.master.connect(comp); comp.connect(c.destination);
-    this.bus = c.createGain(); this.bus.connect(this.master);
+    // The world's sound (everything on the bus, and the reverb) passes a shelf and a gain before the master:
+    // both do nothing (0 dB, x1) until the strike ducks it or the way home muffles it. Rendered sounds skip them.
+    this.world = c.createBiquadFilter(); this.world.type = 'highshelf'; this.world.frequency.value = 170; this.world.gain.value = 0;
+    this.duck = c.createGain(); this.world.connect(this.duck); this.duck.connect(this.master);
+    this.bus = c.createGain(); this.bus.connect(this.world);
     this.verb = c.createConvolver(); this.verb.buffer = this.impulse(3.2, 2.6);
-    const vg = c.createGain(); vg.gain.value = 0.9; this.verb.connect(vg); vg.connect(this.master);
+    const vg = c.createGain(); vg.gain.value = 0.9; this.verb.connect(vg); vg.connect(this.world);
     const len = c.sampleRate * 2;
     this.noiseBuf = c.createBuffer(1, len, c.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
@@ -2191,14 +2281,14 @@ const Sound = {
     o.start(t); lfo.start(t); o.stop(t + 1.3); lfo.stop(t + 1.3);
     this.noise({ type: 'lowpass', f: 260, f2: 900, q: 0.9, a: 0.3, d: 0.5, g: 0.1, verb: 0.2 });
   },
-  activate(p, stage) {                         // the "shing" when a new pattern locks in; pitch per pattern
+  activate(p, stage, struck) {                 // the "shing" when a new pattern locks in; pitch per pattern
     if (!this.ok('sfx')) return;
     const SC = [0, 3, 5, 7, 10, 12, 15, 17, 19];
     const base = 196 * Math.pow(2, SC[p % SC.length] / 12) * (p >= 9 ? 0.75 : 1) * (stage >= 3 ? 0.5 : 1);
     this.noise({ type: 'bandpass', f: 3000, q: 7, a: 0.001, d: 0.035, g: 0.1, verb: 0.3 });
     this.fm({ f: base * 4, ratio: 2.76, index: 5, d: 1.8, g: 0.10, verb: 0.55 });
     this.fm({ f: base * 6, ratio: 1.41, index: 3, d: 1.2, g: 0.05, verb: 0.6, t: 0.01 });
-    this.tone({ f: 72, f2: 31, d: 0.9, a: 0.004, g: 0.55, verb: 0.1 });
+    if (!struck) this.tone({ f: 72, f2: 31, d: 0.9, a: 0.004, g: 0.55, verb: 0.1 });   // with a strike, its drum is the thump
     const chord = stage >= 2 ? [1, 1.189, 1.414] : [1, 1.189, 1.498];
     chord.forEach((m, i) => this.tone({ type: 'sawtooth', f: base / 2 * m, det: (i - 1) * 7, a: 0.06, d: 1.6, g: 0.035, lp: 900, lp2: 300, verb: 0.7 }));
   },
@@ -2213,6 +2303,169 @@ const Sound = {
     this.noise({ type: 'lowpass', f: 380, a: 0.002, d: 0.18, g: 0.35, verb: 0.3 });
     this.noise({ type: 'bandpass', f: 1900, q: 9, a: 0.001, d: 0.05, g: 0.25, verb: 0.4 });
     this.fm({ f: 1320, ratio: 2.76, index: 3, d: 2.2, g: 0.05, verb: 0.8 });
+  },
+  // ── Rendered sounds. The strike and the way home are computed sample by sample (a few ms, before they are
+  //    needed), so every layer can be shaped exactly. They go straight to the master, past the duck and the muffle.
+  pcm(dur) { const sr = this.ctx.sampleRate, n = Math.ceil(dur * sr); return { sr, n, L: new Float32Array(n), R: new Float32Array(n) }; },
+  mode(b, t0, f, amp, tau, pan = 0, bend = 0, bendT = 0.03) {   // one struck mode: a decaying sine, its pitch sagging from f*(1+bend)
+    const sr = b.sr, i0 = Math.round(t0 * sr), n = Math.min(b.n - i0, Math.ceil(tau * 6 * sr));
+    if (i0 < 0 || n <= 0) return;
+    const gl = amp * Math.cos((pan + 1) * Math.PI / 4), gr = amp * Math.sin((pan + 1) * Math.PI / 4), L = b.L, R = b.R;
+    const dec = Math.exp(-1 / (tau * sr)), bd = Math.exp(-1 / (bendT * sr)), w = 2 * Math.PI * f / sr;
+    let ph = 0, e = 1, be = bend, i = 0;
+    for (; i < n && be > 1e-4; i++) { const v = Math.sin(ph) * e; ph += w * (1 + be); be *= bd; e *= dec; L[i0 + i] += v * gl; R[i0 + i] += v * gr; }
+    const c2 = 2 * Math.cos(w); let s0 = Math.sin(ph - w), s1 = Math.sin(ph);
+    for (; i < n; i++) { const v = s1 * e, s2 = c2 * s1 - s0; s0 = s1; s1 = s2; e *= dec; L[i0 + i] += v * gl; R[i0 + i] += v * gr; }
+  },
+  burst(b, t0, o) {                            // noise, shaped: attack a, decay tau, two-pole low-pass lp -> lp2, high-pass hp
+    const sr = b.sr, i0 = Math.round(t0 * sr), n = Math.min(b.n - i0, Math.ceil((o.d || o.tau * 7) * sr));
+    if (i0 < 0 || n <= 0) return;
+    const pan = o.pan || 0, gl = o.g * Math.cos((pan + 1) * Math.PI / 4), gr = o.g * Math.sin((pan + 1) * Math.PI / 4);
+    const dec = Math.exp(-1 / (o.tau * sr)), att = o.a ? Math.exp(-1 / (o.a * sr)) : 0;
+    const lp0 = Math.min(o.lp || sr * 0.45, sr * 0.45), lp1 = Math.min(o.lp2 || lp0, sr * 0.45), hk = o.hp ? Math.exp(-2 * Math.PI * o.hp / sr) : 0;
+    let e = 1, ea = 1, y1 = 0, y2 = 0, xp = 0, h = 0, al = 0;
+    for (let i = 0; i < n; i++) {
+      if ((i & 15) === 0) al = 1 - Math.exp(-2 * Math.PI * lp0 * Math.pow(lp1 / lp0, i / n) / sr);
+      y1 += al * ((Math.random() * 2 - 1) - y1); y2 += al * (y1 - y2);
+      let v = y2;
+      if (hk) { h = hk * (h + v - xp); xp = v; v = h; }
+      v *= e * (1 - ea); e *= dec; ea *= att;
+      b.L[i0 + i] += v * gl; b.R[i0 + i] += v * gr;
+    }
+  },
+  room(b, wet, rt, damp) {                     // a small room: two diffusers into four damped feedback delays, mixed in place
+    const sr = b.sr, k = sr / 48000, D = [1031, 1327, 1523, 1871].map(d => Math.round(d * k));
+    const G = D.map(d => Math.pow(10, -3 * d / (sr * rt))), ln = D.map(d => new Float32Array(d)), p = [0, 0, 0, 0];
+    const a1 = new Float32Array(Math.round(142 * k)), a2 = new Float32Array(Math.round(379 * k)), n1 = a1.length, n2 = a2.length;
+    const [l0, l1, l2, l3] = ln, [d0, d1, d2, d3] = D, [g0, g1, g2, g3] = G, L = b.L, R = b.R, a = 1 - Math.exp(-2 * Math.PI * damp / sr);
+    let z0 = 0, z1 = 0, z2 = 0, z3 = 0, q1 = 0, q2 = 0, p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+    for (let i = 0; i < b.n; i++) {
+      let x = (L[i] + R[i]) * 0.5, d = a1[q1], v = x + 0.6 * d; a1[q1] = v; x = d - 0.6 * v; if (++q1 === n1) q1 = 0;
+      d = a2[q2]; v = x + 0.6 * d; a2[q2] = v; x = d - 0.6 * v; if (++q2 === n2) q2 = 0;
+      z0 += a * (l0[p0] - z0); z1 += a * (l1[p1] - z1); z2 += a * (l2[p2] - z2); z3 += a * (l3[p3] - z3);
+      const s = 0.5 * (z0 + z1 + z2 + z3);
+      l0[p0] = x + g0 * (z0 - s); l1[p1] = -x + g1 * (z1 - s); l2[p2] = x + g2 * (z2 - s); l3[p3] = -x + g3 * (z3 - s);
+      if (++p0 === d0) p0 = 0; if (++p1 === d1) p1 = 0; if (++p2 === d2) p2 = 0; if (++p3 === d3) p3 = 0;
+      L[i] += wet * (z0 - z2); R[i] += wet * (z1 - z3);
+    }
+  },
+  drive(b, k, peak) {                          // saturate to a given peak, so a small speaker still hears a low drum
+    let m = 1e-6; for (let i = 0; i < b.n; i++) { const v = Math.abs(b.L[i]); if (v > m) m = v; const u = Math.abs(b.R[i]); if (u > m) m = u; }
+    const s = k / m, o = peak / Math.tanh(k);
+    for (let i = 0; i < b.n; i++) { b.L[i] = Math.tanh(b.L[i] * s) * o; b.R[i] = Math.tanh(b.R[i] * s) * o; }
+  },
+  mixIn(b, x, g = 1) { for (let i = 0; i < b.n; i++) { b.L[i] += x.L[i] * g; b.R[i] += x.R[i] * g; } },
+  play(b, d, g = 1) {
+    const c = this.ctx, ab = c.createBuffer(2, b.n, b.sr);
+    ab.getChannelData(0).set(b.L); ab.getChannelData(1).set(b.R);
+    const s = c.createBufferSource(), gn = c.createGain(); gn.gain.value = g;
+    s.buffer = ab; s.connect(gn); gn.connect(this.master); s.start(this.T(d));
+  },
+  duckWorld(to, rec) {                         // the world holds its breath for the hit, then comes back
+    const p = this.duck.gain, t = this.T();
+    p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(to, t + 0.008); p.setTargetAtTime(1, t + 0.06, rec);
+  },
+  muffle(hold, open) {                         // the world heard as if through the other eye: dull, then clearing
+    const p = this.world.gain, t = this.T();
+    p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(-22, t + 0.06);
+    p.setValueAtTime(-22, t + hold); p.linearRampToValueAtTime(0, t + open);
+  },
+
+  // The strike, in time with its two impact frames: "ka" (the rim) on the white one, "don" (the skin) on the
+  // red one, the air it pushes, then the letters flung out, ticking away to both sides.
+  prepStrike(s) { this.prep = this.ok('sfx') ? { s, b: this.strikePcm(s) } : null; },
+  strike(s) {
+    if (!this.ok('sfx')) { this.prep = null; return; }
+    const b = this.prep && this.prep.s === s ? this.prep.b : this.strikePcm(s);
+    this.prep = null;
+    this.duckWorld(0.3, 0.25);
+    this.play(b, 0);
+    if (s > 1.2) this.fm({ f: 1320, ratio: 2.76, index: 3, d: 2.2, g: 0.05, verb: 0.8 });   // the seal's own bell
+  },
+  strikePcm(s) {
+    const b = this.pcm(1.8), R = Math.random, t1 = 0.055, f0 = s > 1.2 ? 52 : 61;
+    this.burst(b, 0, { tau: 0.0012, d: 0.008, g: 0.5, hp: 1800 });                                       // ka
+    [[1180, 0.3, 0.02], [2350, 0.18, 0.011], [3900, 0.1, 0.006]].forEach(([f, a, tau]) => this.mode(b, 0, f * (0.96 + 0.08 * R()), a, tau));
+    const d = this.pcm(1.8);                                                                              // don
+    [[1, 1, 0.22], [1.59, 0.55, 0.14], [2.14, 0.38, 0.1], [2.3, 0.28, 0.08], [2.65, 0.2, 0.06], [2.92, 0.13, 0.045]]
+      .forEach(([m, a, tau]) => this.mode(d, t1, f0 * m, a, tau * (0.75 + 0.25 * s), 0, 0.45, 0.04));
+    this.burst(d, t1, { tau: 0.005, d: 0.03, g: 0.7, lp: 1600 });
+    this.drive(d, 2.0, 0.5);
+    this.mixIn(b, d);
+    this.mode(b, t1, 44, 0.3, 0.26 * s, 0, 0.35, 0.12);                                                    // sub
+    this.burst(b, t1, { a: 0.008, tau: 0.17, d: 0.7, g: 0.2, lp: 1400, lp2: 140 });                       // the air it pushes
+    const N = Math.round(28 * s);                                                                         // the letters
+    for (let i = 0; i < N; i++) {
+      const t = 0.075 + 0.68 * Math.pow(R(), 1.9), k = (t - 0.075) / 0.68;
+      const pan = (R() < 0.5 ? -1 : 1) * Math.min(0.95, 0.15 + 1.2 * k) * (0.55 + 0.45 * R());
+      const heavy = R() < 0.2, f = heavy ? 650 + 650 * R() : 2400 + 3400 * R(), a = (heavy ? 0.09 : 0.06) * (1 - 0.75 * k) * (0.4 + 0.6 * R());
+      this.mode(b, t, f, a, heavy ? 0.014 : 0.004 + 0.004 * R(), pan, 0.05, 0.02);
+      this.mode(b, t, f * (1.6 + 1.1 * R()), a * 0.4, 0.003, pan);
+    }
+    this.room(b, 0.22, 1.4, 3500);
+    const fo = Math.round(0.25 * b.sr); for (let i = b.n - fo; i < b.n; i++) { const e = (b.n - i) / fo; b.L[i] *= e; b.R[i] *= e; }
+    return b;
+  },
+  inhale(d) {                                  // the breath in before the strike: the drum's ring and a rush of air, backwards
+    if (!this.ok('sfx') || d < 0.1) return;
+    const b = this.pcm(d);
+    [[61, 0.1, 0.3], [97, 0.07, 0.2], [131, 0.05, 0.14]].forEach(([f, a, tau]) => this.mode(b, 0, f, a, tau));
+    this.burst(b, 0, { tau: 0.25, d, g: 0.45, lp: 2000, lp2: 380 });
+    this.room(b, 0.3, 1.0, 2500);
+    b.L.reverse(); b.R.reverse();
+    const fi = Math.round(0.4 * b.n), fo = Math.round(0.004 * b.sr);
+    for (let i = 0; i < b.n; i++) {
+      const e = (i < fi ? (i / fi) * (i / fi) : 1) * (i > b.n - fo ? (b.n - i) / fo : 1);
+      b.L[i] *= e; b.R[i] *= e;
+    }
+    this.play(b, 0, 0.5);
+  },
+
+  // The way home. While the world is still inverted it sounds dull, as if heard through the other eye, and a
+  // glass chord plays backwards, cut off as the first card falls. Then every card lands with a clack, rolling out
+  // from the eye across the screen, the world clearing as it goes; when the board is done, home: a heartbeat,
+  // the warm chord and the chimes, forwards. Rendered when you start back (rift), played as you burst out (flaps).
+  homePcm() {
+    const b = this.pcm(2.6), R = Math.random, CUT = 0.42;
+    const ex = W / 2 + geo.eyeC[0] * U, ey = H / 2 - geo.eyeC[1] * U, mx = Math.max(ex, W - ex, 1), my = Math.max(ey, H - ey, 1);
+    const g = this.pcm(0.5);
+    [880, 1046.5, 1318.5, 1760, 2093].forEach((f, i) => {
+      const pan = (i - 2) * 0.35;
+      this.mode(g, 0, f, 0.035, 0.6, pan); this.mode(g, 0, f * 2.005, 0.012, 0.25, pan); this.mode(g, 0, f * 3.01, 0.005, 0.12, pan);
+    });
+    this.room(g, 0.5, 2.0, 7000);
+    const nC = Math.round(CUT * b.sr), fi = Math.round(0.18 * b.sr);
+    for (let i = 0; i < nC; i++) { const j = nC - 1 - i, e = i < fi ? (i / fi) * (i / fi) : 1; b.L[i] += g.L[j] * e; b.R[i] += g.R[j] * e; }
+    const bd = this.pcm(2.6);
+    for (let c = 0; c < 70; c++) {             // the same timing as the shader's, for random cells
+      const x = R() * W, y = R() * H;
+      const r = 0.58 * Math.abs(x - ex) / mx + 0.42 * Math.abs(y - ey) / my + 0.07 * R();
+      const t0 = CUT + 1.3 * Math.pow(r, 1.3) + 0.015 * R();
+      const pan = clamp((x - W / 2) / (W / 2), -1, 1) * 0.85, far = 1 - 0.3 * Math.min(r, 1), f = 1400 + 1000 * R();
+      for (let k = 1; k <= 3; k++) {           // three cards; each clacks as it lands flat, the last seats with a knock
+        const t = t0 + k * 0.065 + 0.003 * R(), last = k === 3, a = (last ? 0.11 : 0.075) * far * (0.6 + 0.4 * R());
+        this.burst(bd, t, { tau: 0.0004, d: 0.003, g: a * 1.2, pan, hp: 3000 });
+        this.mode(bd, t, f * (last ? 0.82 : 1), a, 0.009, pan);
+        this.mode(bd, t, f * (2.3 + 0.6 * R()), a * 0.4, 0.004, pan);
+        if (last) this.mode(bd, t, 300 + 180 * R(), a * 0.9, 0.022, pan);
+      }
+    }
+    this.room(bd, 0.1, 0.5, 6000);
+    this.mixIn(b, bd);
+    return b;
+  },
+  flaps() {
+    if (!this.ctx) return;
+    this.muffle(0.42, 1.9);
+    if (!this.ok('sfx')) { this.homePrep = null; return; }
+    this.play(this.homePrep || this.homePcm(), 0); this.homePrep = null;
+    const R = 1.8;
+    this.tone({ t: R, f: 62, f2: 40, a: 0.008, d: 0.18, g: 0.3, verb: 0.1 });
+    this.tone({ t: R + 0.2, f: 58, f2: 38, a: 0.008, d: 0.2, g: 0.2, verb: 0.1 });
+    [146.8, 220, 261.6, 329.6, 392].forEach((f, i) =>
+      this.voice({ t: R + 0.1 + i * 0.04, f, f2: f, v: 'a', a: 0.35, d: 2.4, g: 0.035, vib: 4, det: 4, pan: (i / 2) - 1, verb: 0.9 }));
+    const sc = [1046.5, 1174.7, 1318.5, 1568, 1760, 2093, 2349.3];
+    for (let i = 0; i < 8; i++) this.bell(R + 0.12 + i * 0.09 + Math.random() * 0.04, sc[(i * 3) % 7], 0.016, 1.8);
   },
 
   tick(dir) {
@@ -2374,14 +2627,7 @@ const Sound = {
     if (enter) {                               // a quiet choir waiting on the other side
       [73.4, 87.3, 110, 130.8, 164.8].forEach((f, i) =>
         this.voice({ t: R + 0.08 + i * 0.05, f, f2: f, v: 'o', a: 0.9, d: 3.2, g: 0.04, vib: 4, det: 4, pan: (i / 2) - 1, verb: 0.95 }));
-    } else {                                   // home: a heartbeat as the colour ignites, then it blooms with wind chimes
-      this.tone({ t: R, f: 62, f2: 40, a: 0.008, d: 0.18, g: 0.45, verb: 0.1 });
-      this.tone({ t: R + 0.2, f: 58, f2: 38, a: 0.008, d: 0.2, g: 0.32, verb: 0.1 });
-      [146.8, 220, 261.6, 329.6, 392].forEach((f, i) =>
-        this.voice({ t: R + 0.32 + i * 0.04, f, f2: f, v: 'a', a: 0.35, d: 2.4, g: 0.035, vib: 4, det: 4, pan: (i / 2) - 1, verb: 0.9 }));
-      const sc = [1046.5, 1174.7, 1318.5, 1568, 1760, 2093, 2349.3];
-      for (let i = 0; i < 8; i++) this.bell(R + 0.34 + i * 0.09 + Math.random() * 0.04, sc[(i * 3) % 7], 0.016, 1.8);
-    }
+    } else this.homePrep = this.homePcm();     // home is rendered now and heard as you burst out (flaps)
   },
   bell(t, f, g, d) {                           // a small glass bell: pure tone, its octave, a faint shimmer
     this.tone({ t, f, a: 0.004, d, g, verb: 0.85 });
@@ -2509,7 +2755,7 @@ const Sound = {
 const pauseReasons = new Set();
 let raf = 0, lastFrame = 0, needsDraw = true, started = false;
 const fpsMeter = { fps: 0, ms: 0, n: 0, t0: 0, acc: 0 };
-const anyFx = () => st.fx.morph || st.fx.seal || st.fx.dim || st.fx.ult || st.fx.eyes || st.tears.length || inp.downT >= 0 || (st.cwaveT0 != null && st.time - st.cwaveT0 < CWAVE + 0.6);
+const anyFx = () => st.fx.morph || st.fx.seal || st.fx.dim || st.fx.ult || st.fx.eyes || st.tears.length || inp.downT >= 0 || (st.flipT0 != null && st.time - st.flipT0 < FLIP_TOTAL + 0.6) || st.time - st.strikeT0 < 0.9;
 
 function frame(now) {
   raf = requestAnimationFrame(frame);

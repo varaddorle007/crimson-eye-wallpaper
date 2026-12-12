@@ -16,7 +16,7 @@ namespace CrimsonEyeSetup
 {
     static class Setup
     {
-        public const string AppName = "Crimson Eye", ExeName = "CrimsonEye.exe", Version = "1.0.1";
+        public const string AppName = "Crimson Eye", ExeName = "CrimsonEye.exe", Version = "1.0.2";
         public const string Home = "https://github.com/varaddorle007/crimson-eye-wallpaper";
         const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CrimsonEye";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";

@@ -16,7 +16,7 @@ namespace CrimsonEyeSetup
 {
     static class Setup
     {
-        public const string AppName = "Glyphwall", ExeName = "Glyphwall.exe", Version = "2.0.0";
+        public const string AppName = "Glyphwall", ExeName = "Glyphwall.exe", Version = "2.1.0";
         public const string Home = "https://github.com/varaddorle007/crimson-eye-wallpaper";
         const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Glyphwall";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";

@@ -30,6 +30,14 @@ Every click can be given a different action in the wallpaper's settings, under *
 The lines part around your cursor and close behind it; the ball stays where it is. Double-click sends a surge down the
 lines, scrolling pushes them on or pulls them back, and holding the button for a second lets everything go at once.
 
+**It moves to your music.** Play something on the computer, in any app, and each beat knocks the ball and sends a ring
+out through the lines. The notes run down the lines as light, bass on one side and treble on the other, and loud parts
+speed everything up. The wallpaper's own piano makes way while your music plays. *Music* in the settings turns each of
+these up, down or off. It works in the macOS app (14.2 or later), the Windows app, Lively and Wallpaper Engine; on macOS
+it needs a permission, [below](#hearing-your-music).
+
+The lines fill the screen. For a black night sky above them, raise *Lines → Black sky at the top*.
+
 It has 10 colour themes, or your own colours, 6 more colour sets for the undertow, 9 render styles and a detail slider
 from 90 to 1000 columns. Its sounds are its own: there is no recorded music in it.
 
@@ -43,6 +51,16 @@ as your wallpaper. Close the window and the wallpaper keeps running; the icon in
 - It rests when you can't see it, and slows down when the mouse is still. *Performance* in the settings has a
   frame-rate cap, sharpness, and *Detail* is the quickest way to make it lighter.
 - With several displays each gets its own wallpaper, and only one of them makes sound.
+
+### Hearing your music
+
+The first time music plays with Slipstream on the desktop, macOS asks whether Glyphwall may record system audio. That is
+the only permission that lets an app hear what others play. Glyphwall turns the sound into 32 loudness levels as it
+arrives and draws with those: nothing is recorded, kept or sent anywhere. It stops listening when the wallpaper is
+covered or paused, when the setting is off and, on macOS, when the music stops. Windows does not ask.
+
+If you said no and changed your mind, it is in *System Settings → Privacy & Security → Screen & System Audio Recording*.
+A copy you build yourself is signed ad hoc, so macOS may ask again after each new build.
 
 ## Get it
 

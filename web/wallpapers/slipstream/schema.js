@@ -41,12 +41,18 @@
   // t: select | range | bool | color | action
   const SCHEMA = [
     { group: 'Lines', items: [
+      { k: 'sky', t: 'range', label: 'Black sky at the top (0 = none)', def: 0, min: 0, max: 1, step: 0.01 },
       { k: 'lines', t: 'range', label: 'How many lines', def: 1, min: 0.4, max: 1.8, step: 0.05 },
       { k: 'speed', t: 'range', label: 'Flow speed', def: 1, min: -2, max: 4, step: 0.05 },
       { k: 'wave', t: 'range', label: 'Waviness', def: 1, min: 0, max: 3, step: 0.05 },
       { k: 'gloss', t: 'range', label: 'Shine', def: 1, min: 0, max: 2, step: 0.05 },
-      { k: 'horizon', t: 'range', label: 'Horizon height', def: 0, min: -0.5, max: 0.5, step: 0.01 },
       { k: 'cursorPush', t: 'range', label: 'Lines part around the cursor', def: 1, min: 0, max: 2, step: 0.05 },
+    ] },
+    { group: 'Music', items: [
+      { k: 'react', t: 'bool', label: 'Move to the music this computer plays', def: true },
+      { k: 'reactBeat', t: 'range', label: 'The beat kicks the ball', def: 1, min: 0, max: 2, step: 0.05 },
+      { k: 'reactNotes', t: 'range', label: 'Notes run down the lines', def: 1, min: 0, max: 2, step: 0.05 },
+      { k: 'reactFlow', t: 'range', label: 'Loud parts speed it up', def: 1, min: 0, max: 2, step: 0.05 },
     ] },
     { group: 'Ball', items: [
       { k: 'ballSize', t: 'range', label: 'Size', def: 1, min: 0.4, max: 2, step: 0.05 },
@@ -126,5 +132,5 @@
   const DEFAULTS = {};
   for (const g of SCHEMA) for (const it of g.items) if (it.t !== 'action') DEFAULTS[it.k] = it.def;
 
-  root.GW_SCHEMA = { id: 'slipstream', name: 'Slipstream', THEMES, OTHER, SCHEMA, DEFAULTS, VERSION: '2.0.0' };
+  root.GW_SCHEMA = { id: 'slipstream', name: 'Slipstream', THEMES, OTHER, SCHEMA, DEFAULTS, VERSION: '2.1.0' };
 })(typeof window !== 'undefined' ? window : globalThis);

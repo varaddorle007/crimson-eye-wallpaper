@@ -160,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var lastBlocker = ""
     var actions: [String: [(String, String)]] = [:]       // each wallpaper's quick actions, as it reported them
     var previewSound = false                               // the library is playing a preview's sound: the desktop keeps quiet
+    var wallHears = false, previewHears = false            // whether the wallpaper, or the one previewed in the library, moves to music
+    private var earsBox: Any?
     let debugLog = UserDefaults.standard.bool(forKey: "debugLog")
 
     /// Opt-in trace for support: `defaults write app.glyphwall debugLog -bool true`.
@@ -330,6 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func buildWalls() {
         walls.forEach { $0.orderOut(nil); $0.web.removeFromSuperview() }
         let id = Settings.shared.active
+        wallHears = false
         walls = NSScreen.screens.enumerated().map { (i, s) in
             let w = WallpaperWindow(screen: s, primary: i == 0, wallpaper: id)
             w.delegate = self
@@ -347,6 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 if let s = r as? String, let d = s.data(using: .utf8), let a = try? JSONSerialization.jsonObject(with: d) as? [[String]] {
                     self.actions[id] = a.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
                     self.dlog("\(id) loaded: actions \(a.map { $0.first ?? "" })")
+                    self.askHears()
                     if self.previewSound { w.js("window.Glyphwall && Glyphwall.mute(true)") }
                 } else if tries > 0 { self.fetchActions(id, tries: tries - 1) }
             }
@@ -361,12 +365,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         applyPause()
     }
 
+    func resting(_ w: WallpaperWindow) -> Bool { userPaused || systemPaused || w.occluded }
     func applyPause() {
-        for w in walls {
-            let p = userPaused || systemPaused || w.occluded
-            w.js("window.Glyphwall && Glyphwall.pause(\(p))")
-        }
+        for w in walls { w.js("window.Glyphwall && Glyphwall.pause(\(resting(w)))") }
+        applyEars()
         if let item = statusItem?.menu?.item(withTag: 7) { item.state = userPaused ? .on : .off }
+    }
+
+    // Hearing ------------------------------------------------------------------
+    /// What the Mac is playing goes to the wallpapers that asked for it (macOS 14.2 and later).
+    @available(macOS 14.2, *)
+    var ears: Ears {
+        if let e = earsBox as? Ears { return e }
+        let e = Ears()
+        e.log = { [weak self] s in self?.dlog(s) }
+        e.onFrame = { [weak self] f in
+            guard let self = self else { return }
+            if self.wallHears { for w in self.walls where !self.resting(w) { w.js("window.Glyphwall && Glyphwall.hear(\(f), true)") } }
+            if self.previewHears { self.libraryWeb?.evaluateJavaScript("window.GlyphwallLibrary && GlyphwallLibrary.hear(\(f), true)", completionHandler: nil) }
+        }
+        earsBox = e
+        return e
+    }
+    func applyEars() {
+        guard #available(macOS 14.2, *) else { return }
+        ears.wanted = previewHears || (wallHears && walls.contains { !resting($0) })
+    }
+    /// Asks the wallpaper whether it listens: that is one of its own settings.
+    func askHears() {
+        walls.first?.web.evaluateJavaScript("!!(window.Glyphwall && Glyphwall.hears && Glyphwall.hears())") { [weak self] r, _ in
+            self?.wallHears = (r as? Bool) ?? false
+            self?.applyEars()
+        }
+    }
+    @objc func openHearingSettings() {
+        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") { NSWorkspace.shared.open(u) }
     }
 
     // Input --------------------------------------------------------------------
@@ -518,6 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let snd = item("Sound", #selector(toggleSound), ""); snd.tag = 5
         snd.state = ((Settings.shared.config(id)["sound"] as? Bool) ?? true) ? .on : .off
         m.addItem(snd)
+        if #available(macOS 14.2, *), wallHears, ears.unheard { m.addItem(item("Can’t Hear Your Music? Check the Permission…", #selector(openHearingSettings), "")) }
         m.addItem(.separator())
         let pause = item("Pause Wallpaper", #selector(togglePause), "p"); pause.tag = 7; pause.state = userPaused ? .on : .off; m.addItem(pause)
         let login = item("Open at Login", #selector(toggleLogin), ""); login.tag = 8
@@ -624,6 +658,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         libraryWeb = nil
         libraryWindow = nil
         setPreviewSound(false)
+        previewHears = false
+        applyEars()
         NSApp.setActivationPolicy(.accessory)
     }
 
@@ -636,13 +672,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         switch type {
         case "config":
             if let diff = body["config"] as? [String: Any] { Settings.shared.setConfig(id, diff) }
-            if showing, let ch = body["changed"] as? [String: Any], !ch.isEmpty { broadcast("window.Glyphwall && Glyphwall.set(\(Settings.shared.json(ch)))") }
+            if showing, let ch = body["changed"] as? [String: Any], !ch.isEmpty { broadcast("window.Glyphwall && Glyphwall.set(\(Settings.shared.json(ch)))"); askHears() }
         case "action":
             if showing, let name = body["name"] as? String { broadcast("window.Glyphwall && Glyphwall.action(\(jsString(name.filter { $0.isLetter || $0.isNumber })))") }
         case "apply":
             apply(id)
         case "previewSound":
             setPreviewSound((body["on"] as? Bool) ?? false)
+        case "hears":
+            previewHears = (body["on"] as? Bool) ?? false
+            applyEars()
         case "ready":
             if let a = body["actions"] as? [[String]] { actions[id] = a.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil } }
         default: break

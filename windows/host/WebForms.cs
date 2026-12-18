@@ -84,6 +84,12 @@ namespace CrimsonEye
             return new string[0][];
         }
 
+        public async System.Threading.Tasks.Task<bool> Hears()
+        {
+            try { return await wv.CoreWebView2.ExecuteScriptAsync("!!(window.Glyphwall && Glyphwall.hears && Glyphwall.hears())") == "true"; }
+            catch (Exception) { return false; }
+        }
+
         protected virtual void OnMessage(string json) { }
 
         public void Js(string script)

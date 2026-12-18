@@ -2,12 +2,12 @@
 // a schema.js and a thumb.jpg. `store` is the key the wallpaper keeps its settings under in a browser.
 window.GLYPHWALL = {
   name: 'Glyphwall',
-  version: '2.0.0',
+  version: '2.1.0',
   wallpapers: [
     {
       id: 'slipstream', name: 'Slipstream', accent: '#a98bff', store: 'glyphwall.slipstream.v1', isNew: true,
       tagline: 'A steel ball holding its place in a river of glossy lines.',
-      about: 'The lines part around your cursor. Click to send a ripple through them, double-click for a surge, right-click to drop another ball and watch it roll away over the horizon. Middle-click opens the undertow, where the same lines wind down into a whirlpool. Scroll to push the lines on or back. Hold to let it all go.',
+      about: 'It moves to the music you play. The lines part around your cursor. Click to send a ripple through them, double-click for a surge, right-click to drop another ball and watch it roll away over the horizon. Middle-click opens the undertow, where the same lines wind down into a whirlpool. Scroll to push the lines on or back. Hold to let it all go.',
       tags: ['Abstract', 'Interactive', 'Sound'],
     },
     {

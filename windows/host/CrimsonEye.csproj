@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>Glyphwall</AssemblyName>
     <RootNamespace>CrimsonEye</RootNamespace>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
     <Product>Glyphwall</Product>
     <Company>Glyphwall contributors</Company>
     <Copyright>MIT License</Copyright>

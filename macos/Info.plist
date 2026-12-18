@@ -8,11 +8,12 @@
   <key>CFBundleExecutable</key><string>Glyphwall</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>2.0.0</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>2.1.0</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+  <key>NSAudioCaptureUsageDescription</key><string>So the wallpaper can move to the music you play. The sound is only measured as it plays: it is never recorded, kept or sent anywhere.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>© 2026 Glyphwall</string>
 </dict>

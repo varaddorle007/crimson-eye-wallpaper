@@ -16,7 +16,8 @@ echo "› compiling (arm64 + x86_64)"
 for arch in arm64 x86_64; do
   swiftc -O -whole-module-optimization -target "$arch-apple-macos13.0" \
     -framework Cocoa -framework WebKit -framework ServiceManagement -framework JavaScriptCore \
-    main.swift -o "$TMP/Glyphwall-$arch"
+    -framework CoreAudio -framework Accelerate \
+    main.swift Bands.swift Ears.swift -o "$TMP/Glyphwall-$arch"
 done
 lipo -create "$TMP/Glyphwall-arm64" "$TMP/Glyphwall-x86_64" -output "$APP/Contents/MacOS/Glyphwall"
 

@@ -108,7 +108,8 @@ namespace CrimsonEye
         IntPtr hook = IntPtr.Zero;
         EmbedMode embed;
         bool userPaused, systemPaused, fullscreenPaused, mouseHeld, webProblemShown;
-        bool previewSound;
+        bool previewSound, wallHears, previewHears;      // the last two: whether the wallpaper, or the library's preview, moves to music
+        readonly Ears ears;
         readonly ToolStripMenuItem powers = new ToolStripMenuItem("Actions");
         Point lastMouse = new Point(int.MinValue, 0);
         ToolStripMenuItem soundItem, pauseItem, startupItem;
@@ -122,6 +123,7 @@ namespace CrimsonEye
             userPaused = Store.HostBool("paused", false);
             embed = args.Contains("--window") ? EmbedMode.Window : ParseMode(Store.HostString("embed", "auto"));
             hookProc = HookCallback;
+            ears = new Ears(f => ui.Post(_ => Hear(f), null));
             Store.ImportEye();
             if (Store.FirstRun) Store.SetHost("active", Store.Active);
             BuildTray();
@@ -183,6 +185,7 @@ namespace CrimsonEye
             if (env == null) return;
             foreach (var w in walls) { try { w.Close(); w.Dispose(); } catch (Exception) { } }
             walls.Clear();
+            wallHears = false;
             powers.DropDownItems.Clear();
             Desktop.Locate();
             var mode = Desktop.Resolve(embed);
@@ -197,6 +200,7 @@ namespace CrimsonEye
                     ApplyPause();
                     if (previewSound) w.Js("window.Glyphwall && Glyphwall.mute(true)");
                     if (w != walls[0]) return;
+                    AskHears();
                     powers.DropDownItems.Clear();
                     foreach (var action in items)
                         if (action.Length == 2) powers.DropDownItems.Add(action[1], null, (sender, e) => RunAction(action[0]));
@@ -205,6 +209,22 @@ namespace CrimsonEye
             }
             ApplyPause();
             CheckCoverage();
+        }
+
+        // Hearing: what the PC is playing goes to the wallpapers that asked for it -----------------
+        static bool Seen(WallForm w) { return !w.Occluded; }
+        bool Awake { get { return !(userPaused || systemPaused || fullscreenPaused); } }
+        void Hear(string f)
+        {
+            if (wallHears && Awake) foreach (var w in walls) if (Seen(w)) w.Js("window.Glyphwall&&Glyphwall.hear(" + f + ")");
+            if (previewHears && settings != null) settings.Js("window.GlyphwallLibrary&&GlyphwallLibrary.hear(" + f + ")");
+        }
+        void ApplyEars() { ears.Wanted = (previewHears && settings != null) || (wallHears && Awake && walls.Any(Seen)); }
+        async void AskHears()      // it is one of the wallpaper's own settings
+        {
+            if (walls.Count == 0) return;
+            wallHears = await walls[0].Hears();
+            ApplyEars();
         }
 
         void Broadcast(string js) { foreach (var w in walls) w.Js(js); }
@@ -217,6 +237,7 @@ namespace CrimsonEye
                 w.Js("window.Glyphwall&&Glyphwall.pause(" + (p ? "true" : "false") + ")");
                 w.SetLowMemory(p);
             }
+            ApplyEars();
             if (pauseItem != null) pauseItem.Checked = userPaused;
             bool running = !(userPaused || systemPaused);
             if (running) { if (!pollTimer.Enabled) pollTimer.Start(); if (!slowTimer.Enabled) slowTimer.Start(); }
@@ -443,7 +464,7 @@ namespace CrimsonEye
             if (env == null) return;
             if (settings != null && !settings.IsDisposed) { settings.WindowState = FormWindowState.Normal; settings.Activate(); settings.BringToFront(); return; }
             settings = new SettingsForm(env, this);
-            settings.FormClosed += (s, e) => { settings = null; MuteForPreview(false); };      // frees the panel's memory while it's closed
+            settings.FormClosed += (s, e) => { settings = null; previewHears = false; ApplyEars(); MuteForPreview(false); };      // frees the panel's memory while it's closed
             settings.Show();
             settings.Activate();
         }
@@ -459,6 +480,13 @@ namespace CrimsonEye
                 MuteForPreview(o.TryGetValue("on", out on) && true.Equals(on));
                 return;
             }
+            if ((string)t == "hears")
+            {
+                object on;
+                previewHears = o.TryGetValue("on", out on) && true.Equals(on);
+                ApplyEars();
+                return;
+            }
             object raw;
             if (!o.TryGetValue("id", out raw) || !Store.Ids.Contains(raw as string)) return;
             string id = (string)raw;
@@ -472,7 +500,7 @@ namespace CrimsonEye
                 object cfg, changed;
                 if (o.TryGetValue("config", out cfg) && cfg is Dictionary<string, object>) Store.Save(id, (Dictionary<string, object>)cfg);
                 var ch = o.TryGetValue("changed", out changed) ? changed as Dictionary<string, object> : null;
-                if (id == Store.Active && ch != null && ch.Count > 0) Broadcast("window.Glyphwall&&Glyphwall.set(" + Store.Json(ch) + ")");
+                if (id == Store.Active && ch != null && ch.Count > 0) { Broadcast("window.Glyphwall&&Glyphwall.set(" + Store.Json(ch) + ")"); AskHears(); }
             }
             else if ((string)t == "action" && id == Store.Active)
             {
@@ -489,6 +517,7 @@ namespace CrimsonEye
 
         void Shutdown()
         {
+            ears.Wanted = false;
             try { if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); hook = IntPtr.Zero; } catch (Exception) { }
             tray.Visible = false;
             foreach (var w in walls) { try { w.Close(); } catch (Exception) { } }

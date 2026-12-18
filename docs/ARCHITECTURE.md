@@ -10,9 +10,31 @@ Glyphwall is a library page, a catalogue, a shared engine and one folder per wal
 | `web/wallpapers/<id>/` | one wallpaper: `index.html` (its scene, physics and sounds), `schema.js` (its settings), `thumb.jpg` |
 
 Every wallpaper answers to the same interface on `window.Glyphwall`, which is what the apps call: `pointer`, `input`,
-`action`, `actions`, `set`, `get`, `pause`, `mute` and `state`. The rest of this page was written for Crimson Eye, the
+`action`, `actions`, `set`, `get`, `pause`, `mute`, `hear`, `hears` and `state`. The rest of this page was written for Crimson Eye, the
 first wallpaper, which carries its own renderer in its one page. The host interface it describes is the same one;
 read `Glyphwall` for `CrimsonEye`, and `web/wallpapers/crimson-eye/` for the page's own files.
+
+## Hearing music
+
+A wallpaper that moves to music names the setting that turns it on (`hears: 'react'` in `GW.start`). The host asks
+`Glyphwall.hears()` after the page loads and after a settings change, and while the answer is yes it calls
+`Glyphwall.hear([rms, b1 … b32])` about 50 times a second: the loudness, then 32 bands from 40 Hz to 14 kHz in even
+musical steps, 0 to 255 for -72 to -6 dB. `null`, silence and gaps are fine. A host that has left the app's own sounds
+out, as the macOS app does, passes `true` after the array.
+
+| Where | Who listens |
+| --- | --- |
+| macOS app | `macos/Ears.swift`: a Core Audio process tap (macOS 14.2+), open only while another app is playing |
+| Windows app | `windows/host/Ears.cs`: WASAPI loopback on the default speakers |
+| Lively, Wallpaper Engine | their own audio listeners, turned into the same 32 bands in `glyphwall.js` |
+
+`macos/Bands.swift` and `windows/host/Bands.cs` do the same sums and have to stay the same.
+
+The engine does the musical part once, for every host (`web/lib/glyphwall.js`, *Hearing*): it subtracts the wallpaper's
+own sounds if they are in there, finds the beats, and keeps `GW.heard` (`playing`, `level`, `bass`, `mid`, `treble`, `bands`) up to date. A
+wallpaper can also be told of each `beat(strength)`, `snap(strength)` (snares and hats) and `drop()`. A beat is a rise in
+the low end that stands out from the last second and is near the loudest thing playing; with no drums for a while, the
+notes carry the beat instead.
 
 ## Crimson Eye, and what a host does
 

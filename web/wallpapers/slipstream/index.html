@@ -26,7 +26,8 @@ const S = window.GW_SCHEMA;
 const { clamp, smooth, lerp } = GW;
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = a => a[Math.floor(Math.random() * a.length)];
-const SH = 1240, TAU = Math.PI * 2, MAXB = 8, MAXR = 5;
+const SH = 1240, TAU = Math.PI * 2, MAXB = 8, MAXR = 8;
+const ROWS = 64, ROW_T = 0.02;                      // the last 1.3 seconds of sound, a row every 20 ms
 const LOOP = 1024;                                  // the flow clock wraps here; every rate that uses it is a multiple of 1/LOOP
 const SQ = 1.35, DRIFT = 0.5;                       // the undertow: how far its plane is tipped, how fast it turns
 const coil = r => G.coil * Math.pow(r, 0.75);       // how far a line has wound round by this radius (in lines)
@@ -48,6 +49,9 @@ uniform vec2 uWorld;               // the world outside the ring, and the one in
 uniform float uFront;              // the ring's radius, from the ball (0 = no ring)
 uniform vec3 uInk[8];              // deep, line, glow, light, thread, trail a, b, c
 uniform vec3 uOth[5];              // the undertow: deep, line, glow, light, arm
+uniform sampler2D uSong;           // what has been playing: 32 bands across, the last moments down
+uniform vec4 uHear;                // the newest row, how strongly it shows, the snare, and how far up the lines start
+uniform vec2 uLanes;               // the first and the last line on the screen: the lows are on one, the highs on the other
 uniform vec3 uImp;                 // impact frames: paper, hot; and the flare along the horizon
 
 const float BAND = 0.5;
@@ -176,23 +180,34 @@ void ridgeOf(float lane, out float ridge, out float body, out float gloss) {
   gloss = exp(-sq((x + 0.45) / 0.3));
 }
 
+// every line sounds one note: how loud it was when the stretch now passing here set out
+float songAt(float x, float age) { return texture(uSong, vec2((0.5 + 31.0 * clamp(x, 0.0, 1.0)) / 32.0, (uHear.x - 1.0 - age / ${ROW_T}) / ${ROWS}.0)).r; }
+
 vec3 plane(vec2 q, Field F) {
-  float ridge, body, gloss;
+  float ridge, body, gloss, note = 0.0;
+  if (uHear.y > 0.0) {                                        // sound sets out at the far end and runs down the lines, faster as it nears
+    float run = clamp((q.y - uHear.w) / (1240.0 - uHear.w), 0.0, 1.0);
+    note = songAt((floor(F.lane) + 0.5 - uLanes.x) / (uLanes.y - uLanes.x), 0.85 * pow(run, 0.65));
+    note = note * note * uHear.y;
+  }
   ridgeOf(F.lane, ridge, body, gloss);
+  body = max(body, smoothstep(0.34 + 0.12 * min(note, 1.0), 0.24 + 0.12 * min(note, 1.0), abs(fract(F.lane) - 0.5)));
   float hy = horizonAt(q.x), dome = smoothstep(hy, hy + 90.0, q.y);
   // lit from the left, fading into the dark up top and away to the right
   float light = clamp((1500.0 - q.x * 1080.0 / (uAsp * 1240.0) - 0.55 * q.y) / 1000.0, 0.0, 1.0);
-  float near = smoothstep(120.0, 700.0, q.y), dBall = length(q - uBa[0].xy);
+  float lift = min(uHorY - 205.0, 0.0), near = smoothstep(120.0 + lift, 700.0 + 0.55 * lift, q.y), dBall = length(q - uBa[0].xy);
   float sheen = 0.78 + 0.22 * sin(TAU * (F.along / 420.0 - rate(0.714) * uFlow + h1(floor(F.lane)) * 3.0));
   sheen += 0.45 * uKick * exp(-dBall / 420.0);
   sheen += uSurge * 0.9 * pow(0.5 + 0.5 * sin(TAU * (F.along / 900.0 - rate(1.7) * uFlow + h1(floor(F.lane) + 9.0))), 4.0);
   vec3 col = mix(uInk[1], uInk[2], light * (0.45 + 0.55 * near));
   col = col * (0.55 + 0.75 * ridge) + uInk[3] * gloss * light * 0.85 * uGloss;
   col = mix(uInk[0] + uInk[1] * 0.4 * ridge, col, 0.45 + 0.55 * near);
+  col *= mix(1.0, 0.66, min(uHear.y, 1.0)) + 0.5 * note;       // the rest of the field steps back so the notes can be seen
+  col += (uInk[2] * 0.45 + uInk[3] * (0.25 + 0.6 * ridge * ridge)) * note * (0.35 + 0.65 * light);
   col *= body * dome * sheen * 1.15;
   // the one line the ball rides, lit from the ball to the horizon
   if (uThread > 0.0 && F.front > 0.0 && floor(F.lane) == floor(slope(uHome) * uK))
-    col = mix(col, mix(uInk[4] * 0.6, uInk[4] * 1.3, ridge) * body * dome * (0.85 + 0.2 * sheen), uThread);
+    col = mix(col, mix(uInk[4] * 0.6, uInk[4] * 1.3, ridge) * body * dome * (0.85 + 0.2 * sheen + 0.7 * uHear.z), uThread);
   col += mix(uInk[6], uInk[3], 0.35) * uImp.z * exp(-sq((q.y - hy - 46.0) / 60.0)) * (0.35 + 0.65 * body);
   return col;
 }
@@ -202,12 +217,19 @@ vec3 undertow(vec2 q, Field F) {
   ridgeOf(F.lane, ridge, body, gloss);
   float r = F.front / uHomeR, m = uArms;
   float id = mod(F.lane, m);                                  // the line's own number
-  float depth = exp(-max(r - 1.0, 0.0) / 6.5);
+  float depth = exp(-max(r - 1.0, 0.0) / 6.5), note = 0.0;
+  if (uHear.y > 0.0) {                                        // down here it comes out of the ball, the lows on the lit arm's side
+    note = songAt(abs(floor(id) + 0.5 - 0.5 * m) / (0.5 * m), 0.34 * log(max(r, 1.0)));
+    note = note * note * uHear.y;
+    body = max(body, smoothstep(0.34 + 0.12 * min(note, 1.0), 0.24 + 0.12 * min(note, 1.0), abs(fract(F.lane) - 0.5)));
+  }
   float sheen = 0.74 + 0.26 * sin(TAU * (log(max(r, 1.0)) * 1.6 + rate(0.62) * uFlow + h1(floor(id)) * 3.0));
   float key = 0.5 + 0.5 * dot(normalize(q - uHome), vec2(-0.62, -0.78));
   vec3 col = mix(uOth[1], uOth[2], clamp(depth * 0.8 + key * 0.45, 0.0, 1.0));
   col = col * (0.5 + 0.75 * ridge) + uOth[3] * gloss * uGloss * (0.25 + 0.75 * key) * (0.35 + 0.65 * depth);
   col = mix(uOth[0] + uOth[1] * 0.4 * ridge, col, clamp(0.34 + depth * 0.9 + key * 0.3, 0.0, 1.0));
+  col *= mix(1.0, 0.66, min(uHear.y, 1.0)) + 0.5 * note;
+  col += (uOth[2] * 0.5 + uOth[3] * (0.2 + 0.6 * ridge * ridge)) * note * (0.4 + 0.6 * depth);
   col *= body * sheen * (1.15 + 0.5 * uKick * depth + 0.7 * uSurge);
   // one arm of it burns
   float arm = abs(id - 0.5 * m), wide = 0.62 + 0.03 * r;
@@ -305,7 +327,7 @@ float sceneCode(float code, float L, vec2 p0, vec2 cid, float tq) {
 //  State
 // ─────────────────────────────────────────────────────────────────────────────
 let C = null, st = null;
-const G = { wr: 1080, vp: [-1050, -1380], k: 78, r: 84, home: [734, 749], arms: 16, coil: 0.12 };    // where things are on this screen
+const G = { lanes: [0, 1], top: 0, wr: 1080, vp: [-1050, -1380], k: 78, r: 84, home: [734, 749], arms: 16, coil: 0.12 };    // where things are on this screen
 const E = {
   flow: 0, vel: 1, coast: 0, turn: 0,
   kick: 0, beatAt: 0, surge: 0, flare: 0, charge: 0,
@@ -315,11 +337,12 @@ const E = {
   balls: [], ripples: [], queue: [],
   world: 0, front: null, nextBall: 60, imp: [0, 0],
   ult: null, ink: null, oth: null, sent: 0,
+  hear: 0, snap: 0, thump: 0, row: 0,              // the music: how much of it shows, its snare, its beat
 };
 const bend = y => 0.028 * Math.pow(Math.max(y - 240, 0) / SH, 2);
 const slopeAt = (x, y) => (x - G.vp[0]) / (y - G.vp[1]) + bend(y);
 const xOn = (w, y) => G.vp[0] + (w - bend(y)) * (y - G.vp[1]);          // where a line is at this height
-const horY = () => 205 - C.horizon * 400;
+const horY = () => -340 + C.sky * 760;                 // at 0 the horizon is far enough up that no black is left in the corners
 const horizonAt = x => horY() + 240 * Math.pow(x / G.wr, 2);
 const toS = (x, y) => [(x + GW.view.aspect) * 620, (1 - y) * 620];
 const toP = (x, y) => [x / 620 - GW.view.aspect, 1 - y / 620];
@@ -332,7 +355,9 @@ function layout() {
   G.vp = [-1050 - 0.3 * extra, -1380 - 0.9 * extra];
   // a line needs a few letters across to read as one, so a coarse grid draws fewer of them
   const cell = wr / Math.max(60, C.detail) * ({ dots: 1.3, braille: 1.15, slashes: 1.25 }[C.style] || 1);
-  G.k = Math.min((SH - G.vp[1]) / 33.6 * C.lines, (330 - G.vp[1]) / (4.4 * cell));
+  G.k = Math.min((SH - G.vp[1]) / 33.6 * C.lines, (clamp(horY() + 125, 60, 330) - G.vp[1]) / (4.4 * cell));
+  G.top = Math.max(0, horY());
+  G.lanes = [slopeAt(0, SH) * G.k, slopeAt(wr, horizonAt(wr) < 0 ? 0 : horizonAt(wr)) * G.k];
   const few = Math.min(1, 7.5 / cell);
   G.arms = few < 0.45 ? 8 : 16; G.coil = 0.12 * C.twist * few;
   G.r = 84 * (1 + Math.min(0.3, extra / 4000)) * C.ballSize;
@@ -342,9 +367,21 @@ function layout() {
 // ─────────────────────────────────────────────────────────────────────────────
 //  Things that happen
 // ─────────────────────────────────────────────────────────────────────────────
-function ripple(x, y, amp = 1, width = 62) {
-  if (E.ripples.length >= MAXR) E.ripples.shift();
-  E.ripples.push({ x, y, t0: st.time, amp, width });
+function ripple(x, y, amp = 1, width = 62, tau = 0.75) {
+  if (E.ripples.length >= MAXR) { const i = E.ripples.findIndex(r => r.tau < 0.7); E.ripples.splice(Math.max(0, i), 1); }     // the beat's own go first
+  E.ripples.push({ x, y, t0: st.time, amp, width, tau });
+}
+// The music: a beat knocks the ball and sends a ring out from it, a snare flares the trail, a drop lets the field go.
+function onBeat(s) {
+  const k = C.reactBeat * (0.45 + 0.55 * s);
+  if (k <= 0) return;
+  E.thump = Math.max(E.thump, k);
+  if (E.homeOn && !E.front) ripple(G.home[0], G.home[1], 0.34 * k, 54, 0.3);
+}
+function onDrop() {
+  if (C.reactBeat <= 0 || E.front || E.ult) return;
+  E.surge = Math.max(E.surge, 0.9); E.coast += 3.5 * C.reactFlow;
+  ripple(G.home[0], G.home[1], 1, 110);
 }
 function clickRipple(q) {
   const [x, y] = q || [rnd(0.15, 0.6) * G.wr, rnd(0.45, 0.85) * SH];
@@ -632,7 +669,7 @@ const Snd = GW.soundKit({
 // ─────────────────────────────────────────────────────────────────────────────
 //  The wallpaper
 // ─────────────────────────────────────────────────────────────────────────────
-const inks = () => { const P = GW.palette(); return S.SCHEMA[2].items[0].colors.map(k => GW.hex(P[k])); };
+const inks = () => { const P = GW.palette(); return S.SCHEMA.find(g => g.group === 'Colours').items[0].colors.map(k => GW.hex(P[k])); };
 const oths = () => { const P = GW.palette(); return ['otherDeep', 'otherLine', 'otherGlow', 'otherLight', 'otherArm'].map(k => GW.hex(P[k])); };
 const ease = (now, goal, k) => now.forEach((c, i) => { for (let j = 0; j < 3; j++) c[j] += (goal[i][j] - c[j]) * k; });
 const DO = { ripple: q => clickRipple(q), ball: q => sendBall(q), surge: () => surge(), other: () => toggleOther(), theme: () => nextTheme(), off: () => {} };
@@ -648,23 +685,48 @@ function pack() {
   };
   const [hx, hy] = homePos(), hr = homeRadius(), dx = G.vp[0] - hx, dy = G.vp[1] - hy, d = Math.hypot(dx, dy);
   const sh = E.charge > 0 ? E.charge * E.charge * 3.5 : 0;
-  put(hx + rnd(-sh, sh), hy + rnd(-sh, sh), hr * (1 + 0.05 * E.kick * C.pulse + 0.07 * E.charge), hr > 2 && C.trail > 0 ? 1 : 0, 1e4, hr < 2 ? 0 : C.push, E.turn, 0, [dx / d, dy / d]);
+  put(hx + rnd(-sh, sh), hy + rnd(-sh, sh), hr * (1 + 0.05 * E.kick * C.pulse + 0.11 * E.thump + 0.07 * E.charge), hr > 2 && C.trail > 0 ? 1 : 0, 1e4, hr < 2 ? 0 : C.push, E.turn, 0, [dx / d, dy / d]);
   // far ones first, so the near ones are in front
   for (const b of E.balls.slice().sort((p, q) => p.y - q.y)) if (nB < MAXB) put(b.x, b.y, b.rad, C.trail > 0 ? 0.8 : 0, b.kind === 'in' ? Math.min(b.trav, 300 * b.size) : b.trav, C.push * (b.lift > 0 ? Math.max(0, 1 - b.lift) : 1), b.turn, b.lift || 0, b.dir);
   E.ripples.forEach((r, i) => {
     const t = st.time - r.t0;
-    buf.r.set([r.x, r.y, 40 + 780 * t * (1 - 0.12 * t), r.amp * Math.min(1, t / 0.07) * Math.exp(-t / 0.75)], i * 4);
+    buf.r.set([r.x, r.y, 40 + 780 * t * (1 - 0.12 * t), r.amp * Math.min(1, t / (r.tau < 0.7 ? 0.03 : 0.07)) * Math.exp(-t / r.tau)], i * 4);
     buf.w[i] = r.width * (1 + 0.55 * t);
   });
 }
 
+// The last moments of sound, as a texture the shader reads back along every line.
+const song = { gl: null, tex: null, row: new Uint8Array(32), head: 0, due: 0 };
+function songInit(gl) {
+  song.gl = gl; song.tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, song.tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 32, ROWS, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(32 * ROWS));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.activeTexture(gl.TEXTURE0);
+}
+function songStep(dt) {
+  const h = GW.heard, gl = song.gl;
+  E.hear += ((h.playing > 0.5 ? C.reactNotes : 0) * (0.35 + 0.65 * h.playing) - E.hear) * Math.min(1, dt * 3);
+  if (E.hear < 0.004) { E.hear = 0; if (!h.playing) return; }
+  for (let i = 0; i < 32; i++) song.row[i] = Math.round(h.bands[i] * 255);
+  song.due += Math.min(dt, ROWS * ROW_T) / ROW_T;
+  const n = Math.floor(song.due); song.due -= n;
+  if (!n) return;
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, song.tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  for (let k = 0; k < n; k++) { song.head = (song.head + 1) % ROWS; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, song.head, 32, 1, gl.RED, gl.UNSIGNED_BYTE, song.row); }
+  gl.activeTexture(gl.TEXTURE0);
+}
+
 GW.start({
   id: 'slipstream', name: 'Slipstream', schema: S, accent: '#a98bff',
-  paced: true,
+  paced: true, hears: 'react',
   glsl: GLSL,
   soundKeys: ['music', 'ambience', 'sfx'],
   help: 'Click: ripple &middot; Double-click: surge &middot; Right-click: send a ball &middot; Middle-click: the undertow &middot; Scroll: push the lines on or back &middot; Hold: let it go<br>Keys: Space ripple &middot; B ball &middot; E surge &middot; D undertow &middot; T colours &middot; U let it go &middot; S sound &middot; H HUD &middot; P settings',
-  init() {
+  init(gl) {
+    songInit(gl);
     C = GW.cfg; st = GW.st;
     E.vel = C.speed;
     E.ink = inks(); E.oth = oths();
@@ -675,18 +737,22 @@ GW.start({
     layout();
     if (C.autoBall !== prev.autoBall) E.nextBall = st.time + (C.autoBall > 0 ? C.autoBall * 0.5 : 1e9);
   },
+  beat: onBeat, drop: onDrop, snap(s) { E.snap = Math.max(E.snap, s * C.reactBeat); },
   busy() { return E.balls.length > 0 || E.ripples.length > 0 || E.queue.length > 0 || !!E.front || !!E.ult || E.surge > 0.02 || Math.abs(E.coast) > 0.05 || E.homeY != null || Math.abs(E.kv[0]) + Math.abs(E.kv[1]) > 2; },
   update(dt) {
     const due = E.queue.filter(e => st.time >= e.t);
     if (due.length) { E.queue = E.queue.filter(e => st.time < e.t); due.forEach(e => e.f()); }
     // the flow: your setting, plus whatever the wheel or a surge has given it, coasting back down
     E.coast *= Math.exp(-dt / 1.1);
-    E.vel += (C.speed + E.coast - E.vel) * Math.min(1, dt * 7);
+    const h = GW.heard, push = h.playing * C.reactFlow * (1.5 * h.level + 0.9 * h.bass * h.level) * (C.speed < 0 ? -1 : 1);
+    songStep(dt);
+    E.thump *= Math.exp(-dt / 0.17); E.snap *= Math.exp(-dt / 0.12);
+    E.vel += (C.speed + E.coast + push - E.vel) * Math.min(1, dt * 7);
     const stall = 1 - 0.85 * E.charge;
     E.flow = (E.flow + E.vel * stall * dt + LOOP) % LOOP;
     E.turn = (E.turn + (E.vel * stall * 2.64 + (E.homeY != null ? Math.abs(E.homeV) / 90 : 0)) * dt + 64) % 64;
     // the pulse
-    if (st.time >= E.beatAt) { E.kick = Math.max(E.kick, C.pulse); E.beatAt = st.time + 60 / C.tempo; }
+    if (st.time >= E.beatAt) { if (h.playing < 0.3) E.kick = Math.max(E.kick, C.pulse); E.beatAt = st.time + 60 / C.tempo; }
     E.kick *= Math.exp(-dt / 0.3);
     E.surge *= Math.exp(-dt / 1.15);
     E.flare *= Math.exp(-dt / 0.7);
@@ -704,7 +770,7 @@ GW.start({
       if (u >= 1) { E.world = E.front.to; E.front = null; }
     }
     stepHome(dt); stepBalls(dt);
-    E.ripples = E.ripples.filter(r => st.time - r.t0 < 2.8);
+    E.ripples = E.ripples.filter(r => st.time - r.t0 < r.tau * 3.8);
     const tu = E.ult ? st.time - E.ult.t0 : 99;
     E.imp = [tu < 0.055 ? 1 : 0, tu >= 0.055 && tu < 0.115 ? 1 : 0];
     if (E.ult && tu > (E.ult.under ? 3.4 : ULT_T)) E.ult = null;
@@ -716,14 +782,16 @@ GW.start({
   },
   uniforms(gl, u) {
     gl.uniform1f(u.uAsp, GW.view.aspect); gl.uniform1f(u.uFlow, E.flow);
-    gl.uniform1f(u.uK, G.k); gl.uniform1f(u.uWave, C.wave); gl.uniform1f(u.uGloss, C.gloss); gl.uniform1f(u.uHorY, horY()); gl.uniform1f(u.uTwist, G.coil); gl.uniform1f(u.uArms, G.arms);
+    gl.uniform1f(u.uK, G.k); gl.uniform1f(u.uWave, C.wave * (1 + 0.5 * Math.min(1, E.hear) * GW.heard.bass)); gl.uniform1f(u.uGloss, C.gloss); gl.uniform1f(u.uHorY, horY()); gl.uniform1f(u.uTwist, G.coil); gl.uniform1f(u.uArms, G.arms);
     gl.uniform2fv(u.uVP, G.vp); gl.uniform2fv(u.uHome, G.home); gl.uniform1f(u.uHomeR, G.r);
-    gl.uniform1f(u.uKick, E.kick); gl.uniform1f(u.uSurge, Math.min(1, E.surge)); gl.uniform1f(u.uTrailA, C.trail); gl.uniform1f(u.uThread, C.thread && E.homeOn ? 1 : 0);
+    gl.uniform1f(u.uKick, Math.min(1.6, E.kick + E.thump)); gl.uniform1f(u.uSurge, Math.min(1, E.surge)); gl.uniform1f(u.uTrailA, C.trail * (1 + 0.8 * E.snap)); gl.uniform1f(u.uThread, C.thread && E.homeOn ? 1 : 0);
     gl.uniform1f(u.uCharge, E.charge); gl.uniform1f(u.uPush, 1);
     gl.uniform4f(u.uCur, E.cur[0], E.cur[1], 74, E.press);
     gl.uniform1i(u.uNB, nB); gl.uniform1i(u.uNR, E.ripples.length);
     gl.uniform4fv(u.uBa, buf.a); gl.uniform4fv(u.uBb, buf.b); gl.uniform2fv(u.uBc, buf.c);
     gl.uniform4fv(u.uRp, buf.r); gl.uniform1fv(u.uRw, buf.w);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, song.tex); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(u.uSong, 3);
+    gl.uniform4f(u.uHear, song.head + song.due + 0.5, E.hear, E.snap, G.top); gl.uniform2fv(u.uLanes, G.lanes);
     gl.uniform2f(u.uWorld, E.world, E.front ? E.front.to : E.world); gl.uniform1f(u.uFront, E.front ? frontR() : 0);
     gl.uniform3fv(u.uInk, E.ink.flat()); gl.uniform3fv(u.uOth, E.oth.flat());
     gl.uniform3f(u.uImp, E.imp[0], E.imp[1], E.flare);
@@ -746,7 +814,7 @@ GW.start({
     const n = E.balls.length;
     return `SLIPSTREAM\n${E.world > 0.5 ? 'UNDERTOW' : 'FLOW ' + (E.vel < 0 ? '−' : '') + Math.abs(E.vel).toFixed(1)}${n ? `\n${n} ROLLING` : ''}${E.ult ? '\nLET GO' : ''}`;
   },
-  state() { return { vel: +E.vel.toFixed(2), balls: E.balls.length, ripples: E.ripples.length, world: E.world, front: !!E.front, ult: !!E.ult, home: homePos().map(v => +v.toFixed(1)), rest: G.home.map(v => +v.toFixed(1)), sent: E.sent }; },
+  state() { return { vel: +E.vel.toFixed(2), balls: E.balls.length, ripples: E.ripples.length, world: E.world, front: !!E.front, ult: !!E.ult, home: homePos().map(v => +v.toFixed(1)), rest: G.home.map(v => +v.toFixed(1)), sent: E.sent, hear: +E.hear.toFixed(2), beats: GW.heard.beats }; },
   sound: Snd,
 });
 function frontR() { const u = clamp((st.time - E.front.t0) / FRONT_T, 0, 1); return G.r + (reach() - G.r) * (u * u * (1.6 - 0.6 * u)); }

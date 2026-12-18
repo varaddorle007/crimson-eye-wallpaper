@@ -79,12 +79,14 @@ GW.soundKit = function (o) {
       const comp = c.createDynamicsCompressor();
       comp.threshold.value = -14; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.3;
       this.master.connect(comp); comp.connect(c.destination);
+      this.meter = c.createAnalyser(); this.meter.fftSize = 2048; this.meterBuf = new Float32Array(2048); comp.connect(this.meter);
       const rv = o.reverb || [5, 2.4];
       this.verb = c.createConvolver(); this.verb.buffer = this.impulse(rv[0], rv[1]);
       const vg = c.createGain(); vg.gain.value = o.verbGain || 0.8; this.verb.connect(vg); vg.connect(this.master);
       this.duckA = c.createGain(); this.duckB = c.createGain();
-      this.wdry = c.createGain(); this.wdry.connect(this.duckA); this.duckA.connect(this.master);
-      this.wwet = c.createGain(); this.wwet.connect(this.duckB); this.duckB.connect(this.verb);
+      this.roomA = c.createGain(); this.roomB = c.createGain(); this.roomA.gain.value = this.roomB.gain.value = this.gaveWay ? 0 : 1;
+      this.wdry = c.createGain(); this.wdry.connect(this.roomA); this.roomA.connect(this.duckA); this.duckA.connect(this.master);
+      this.wwet = c.createGain(); this.wwet.connect(this.roomB); this.roomB.connect(this.duckB); this.duckB.connect(this.verb);
       return true;
     },
     impulse(sec, decay) {
@@ -115,6 +117,18 @@ GW.soundKit = function (o) {
     },
     fade(v) { if (this.master) this.master.gain.setTargetAtTime(v * 0.85, this.ctx.currentTime, 0.12); },
     T(d) { return this.ctx.currentTime + 0.02 + (d || 0); },
+    // Other music is playing on this computer: the bed and the music make way for it, and come back after it.
+    giveWay(on) {
+      if (this.gaveWay === on) return;
+      this.gaveWay = on;
+      if (this.ctx) for (const n of [this.roomA, this.roomB]) n.gain.setTargetAtTime(on ? 0 : 1, this.ctx.currentTime, on ? 0.25 : 1.4);
+    },
+    loud() {                                        // how loud the wallpaper itself is right now (rms)
+      if (!this.live || !this.meter) return 0;
+      this.meter.getFloatTimeDomainData(this.meterBuf);
+      let e = 0; for (const v of this.meterBuf) e += v * v;
+      return Math.sqrt(e / this.meterBuf.length);
+    },
     // Pull the world (bed and music) down by `db` from `at` for `hold` seconds, then let it back over `rel`.
     duck(db, at, hold, rel, att = 0.012) {
       if (!this.ctx) return;
@@ -792,10 +806,92 @@ function onWheel(dy, mode) {
 const pauseReasons = new Set();
 let raf = 0, lastFrame = 0, nextFrame = 0, needsDraw = true;
 const fpsMeter = GW.fpsMeter = { fps: 0, ms: 0, n: 0, t0: 0, acc: 0 };
-const busy = () => inp.downT >= 0 || (spec.busy && spec.busy());
+// ─────────────────────────────────────────────────────────────────────────────
+//  Hearing: what this computer is playing, as the host hears it
+//  A host calls hear([rms, 32 bands]) about 50 times a second: the bands run from 40 Hz to 14 kHz in even musical
+//  steps, 0 to 255 for -72 to -6 dB. A wallpaper that listens names the setting that turns it on (spec.hears), reads
+//  GW.heard, and can be told of each beat (spec.beat), snare or hat (spec.snap) and drop (spec.drop).
+// ─────────────────────────────────────────────────────────────────────────────
+const NB = 32;
+const heard = GW.heard = { playing: 0, level: 0, bass: 0, mid: 0, treble: 0, beats: 0, bands: new Float32Array(NB) };
+const ear = { t: -9, sound: -9, own: 0, raw: new Float32Array(NB), env: new Float32Array(NB), top: new Float32Array(NB).fill(0.3), max: 0.3,
+  low: [], mid: [], high: [], lowTop: 0.1, midTop: 0.1, highTop: 0.1, beat: -9, drum: -9, snap: -9, drop: -99, since: -9, fast: 0, slow: 0 };
+const hearing = () => !!(spec.hears && cfg[spec.hears]);
+// Is this rise an attack? It has to stand out from the last second or so, and be a good part of the biggest lately.
+function attack(hist, v, top, dt, least) {
+  let m = 0; for (const h of hist) m += h;
+  m /= Math.max(1, hist.length);
+  hist.push(v); if (hist.length > 60) hist.shift();
+  top = Math.max(Math.min(v, top * 1.6), top * Math.exp(-dt / 3.5), least * 1.4);      // one huge hit after a break does not deafen it to the next
+  return [v > least && v > m * 1.7 + least / 3 && v > top * 0.42 ? Math.min(1, v / top) : 0, top];
+}
+function hear(f, clean) {                           // clean: the host has left the wallpaper's own sounds out already
+  if (!hearing() || !f || f.length < NB + 1) return;
+  const now = performance.now() / 1000, dt = clamp(now - ear.t, 0.004, 0.2), fresh = now - ear.t > 0.6;
+  ear.t = now;
+  // otherwise the wallpaper's own sounds are in there too: leave them out, or it would dance to itself
+  ear.own = clean ? 0 : Math.max(spec.sound && spec.sound.loud ? spec.sound.loud() : 0, ear.own * Math.exp(-dt / 0.35));
+  const other = Math.sqrt(Math.max(0, f[0] * f[0] - 1.3 * ear.own * ear.own));
+  if (other < 0.0012 || other < ear.own * 0.4) return;
+  if (now - ear.sound > 1.5) ear.since = now;
+  ear.sound = now;
+  let low = 0, mid = 0, high = 0, mx = 0, bassRaw = 0, lowPeak = 0;
+  for (let i = 0; i < NB; i++) {
+    const v = clamp(f[i + 1] / 255, 0, 1), rise = fresh ? 0 : Math.max(0, v - ear.env[i]);
+    ear.raw[i] = v;
+    ear.env[i] = Math.max(v, ear.env[i] - dt * 1.5);          // falls slower than the sound does, so a wobble is not an attack
+    if (i < 7) { low += rise / 7; bassRaw += v / 7; lowPeak = Math.max(lowPeak, v); } else if (i < 19) mid += rise / 12; else high += rise / 13;
+    mx = Math.max(mx, v);
+    ear.top[i] = Math.max(v, ear.top[i] - dt * 0.022);
+  }
+  ear.max = Math.max(mx, ear.max - dt * 0.022);
+  let hit;
+  [hit, ear.lowTop] = attack(ear.low, low, ear.lowTop, dt, 0.035);
+  let note; [note, ear.midTop] = attack(ear.mid, mid, ear.midTop, dt, 0.012);
+  let tick; [tick, ear.highTop] = attack(ear.high, high, ear.highTop, dt, 0.035);
+  if (lowPeak < ear.max - 0.25) hit = 0;                       // a hat, a hiss or a piano reaches down here too, but faintly
+  if (hit) ear.drum = now;
+  else if (note && mid > high * 2 && now - ear.drum > 1.6) hit = note * 0.6;      // no drum in it: the notes themselves carry the beat
+  if (hit && now - ear.beat > 0.21) { ear.beat = now; heard.beats++; if (spec.beat) spec.beat(Math.min(1, hit)); needsDraw = true; }
+  if (tick && now - ear.snap > 0.1) { ear.snap = now; if (spec.snap) spec.snap(Math.min(1, tick)); }
+  // the low end coming back after a break is the drop
+  ear.fast += (bassRaw - ear.fast) * Math.min(1, dt / 0.22); ear.slow += (bassRaw - ear.slow) * Math.min(1, dt / 4);
+  if (now - ear.since > 4 && now - ear.drop > 10 && ear.fast > ear.slow + 0.25 * ear.max) { ear.drop = now; if (spec.drop) spec.drop(); }
+}
+function stepHeard(dt) {
+  const now = performance.now() / 1000, on = hearing() && now - ear.sound < 1.2;
+  heard.playing += ((on ? 1 : 0) - heard.playing) * Math.min(1, dt / (on ? 0.25 : 0.7));
+  if (heard.playing < 0.002) heard.playing = 0;
+  if (spec.sound && spec.sound.giveWay) spec.sound.giveWay(on && now - ear.since > 0.5);
+  const live = on && now - ear.t < 0.15;
+  let b = 0, m = 0, t = 0;
+  for (let i = 0; i < NB; i++) {
+    // each band against the loudest it has been lately, so quiet highs move as much as loud lows
+    const top = Math.max(ear.top[i], ear.max - 0.3, 0.16), v = live ? clamp((ear.raw[i] - top + 0.36) / 0.36, 0, 1) : 0;
+    const k = v > heard.bands[i] ? 1 - Math.exp(-dt / 0.012) : 1 - Math.exp(-dt / 0.11);
+    heard.bands[i] += (v - heard.bands[i]) * k;
+    if (i < 7) b += heard.bands[i] / 7; else if (i < 19) m += heard.bands[i] / 12; else t += heard.bands[i] / 13;
+  }
+  heard.bass = b; heard.mid = m; heard.treble = t;
+  heard.level += ((b * 0.45 + m * 0.35 + t * 0.2) - heard.level) * Math.min(1, dt / 0.35);
+}
+// Lively and Wallpaper Engine hear for themselves: 64 bands for the left ear, then 64 for the right, 0 to 1.
+function hear128(a) {
+  if (!a || a.length < 128) return;
+  const f = [0]; let e = 0;
+  for (let i = 0; i < NB; i++) {
+    const v = Math.max(a[2 * i], a[2 * i + 1], a[64 + 2 * i], a[65 + 2 * i]) || 0;
+    e += v * v; f.push(v > 0 ? clamp(1 + 20 * Math.log10(v) / 60, 0, 1) * 255 : 0);
+  }
+  f[0] = Math.sqrt(e / NB) * 0.5;
+  hear(f);
+}
+
+const busy = () => inp.downT >= 0 || heard.playing > 0.05 || (spec.busy && spec.busy());
 function update(dt) {
   st.time += dt;
   stepHold(dt);
+  if (spec.hears) stepHeard(dt);
   if (spec.update) spec.update(dt);
 }
 function draw() {
@@ -916,6 +1012,7 @@ function applyConfig(o, src) {
   if (cfg.hud !== prev.hud) placeHud();
   if (spec.config) spec.config(prev);
   if (spec.sound && ['sound', 'volume'].concat(spec.soundKeys || []).some(k => cfg[k] !== prev[k])) spec.sound.apply();
+  if (EMBED && spec.hears && cfg[spec.hears] !== prev[spec.hears]) parent.postMessage({ glyphwall: { type: 'hears', on: hearing() } }, '*');
   if (src !== 'host' && src !== 'boot') persist();
   syncPanel(src === 'panel');
   needsDraw = true;
@@ -1061,6 +1158,8 @@ const api = {
   set: o => applyConfig(typeof o === 'string' ? JSON.parse(o) : o, 'host'),
   get: () => Object.assign({}, cfg),
   pause: on => setPaused(!!on, 'host'),
+  hear: (f, clean) => hear(f, clean),                          // what the computer is playing (see Hearing, above)
+  hears: () => hearing(),                          // whether this wallpaper wants to be told
   mute: on => { muted = !!on; if (spec.sound) spec.sound.pause(muted || pauseReasons.size > 0); },
   openPanel: () => openPanel(true),
   state: () => Object.assign({ fps: +fpsMeter.fps.toFixed(1), ms: +fpsMeter.ms.toFixed(2), grid: [grid.cols, grid.rows], paused: pauseReasons.size > 0 }, spec.state ? spec.state() : {}),
@@ -1070,7 +1169,8 @@ window.Glyphwall = api;
 if (EMBED) addEventListener('message', e => {      // the library talks to the wallpaper it shows
   const m = e.source === parent && e.data && e.data.glyphwallHost;
   if (!m) return;
-  if (m.cmd === 'mute') api.mute(m.on);
+  if (m.cmd === 'hear') hear(m.f, m.clean);
+  else if (m.cmd === 'mute') api.mute(m.on);
   else if (m.cmd === 'set') api.set(m.config);
   else if (m.cmd === 'action') api.action(m.name);
   else if (m.cmd === 'pause') api.pause(m.on);
@@ -1097,6 +1197,8 @@ window.livelyPropertyListener = (name, val) => {
   if (it.t === 'select') { const o = it.opts[val | 0]; if (!o) return; v = o[0]; }
   hostApply({ [name]: v });
 };
+window.livelyAudioListener = hear128;
+if (spec.hears && typeof window.wallpaperRegisterAudioListener === 'function') window.wallpaperRegisterAudioListener(hear128);
 window.livelyWallpaperPlaybackChanged = data => { try { setPaused(!!JSON.parse(data).IsPaused, 'lively'); } catch (e) { /* ignore */ } };
 window.wallpaperPropertyListener = {
   applyUserProperties: p => {
@@ -1128,10 +1230,10 @@ resize();
 if (PREVIEW || qp.has('panel')) openPanel(true);
 if (HOST && HOST.muted) api.mute(true);
 if (spec.sound && cfg.sound && !(HOST && HOST.noAudio)) spec.sound.apply();
-if (EMBED) parent.postMessage({ glyphwall: { type: 'ready', id: spec.id, actions: api.actions() } }, '*');
+if (EMBED) parent.postMessage({ glyphwall: { type: 'ready', id: spec.id, actions: api.actions(), hears: hearing() } }, '*');
 if (document.hidden) pauseReasons.add('hidden');
 if (HOST && HOST.paused) pauseReasons.add('host');
-if (qp.has('debug')) window.__gw = { st, cfg, grid, fpsMeter, spec };
+if (qp.has('debug')) window.__gw = { st, cfg, grid, fpsMeter, spec, ear, heard };
 if (qp.has('at')) {                               // deterministic still frame for previews and tests
   const T = +qp.get('at') || 0;
   const acts = (qp.get('act') || '').split(',').filter(Boolean).map(s => { const [n, t] = s.split('@'); return { n, t: +t || 0 }; });

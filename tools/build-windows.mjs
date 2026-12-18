@@ -22,6 +22,7 @@ const { SCHEMA, VERSION } = box.window.GW_SCHEMA || box.window.CE_SCHEMA;
 const { name:TITLE, about:DESC } = entry;
 const legacy = id === 'crimson-eye';
 const stem = TITLE.replace(/[^A-Za-z0-9]/g, '');
+const hears = fs.readFileSync(path.join(dir, 'index.html'), 'utf8').includes("hears: '");      // it moves to music, so the host has to send it the sound
 const preview = legacy ? 'preview.gif' : 'thumb.jpg';
 
 function copyScene(out) {
@@ -63,7 +64,7 @@ copyScene(lively);
 if (legacy) copyAssets(lively);
 fs.writeFileSync(path.join(lively, 'LivelyInfo.json'), JSON.stringify({
   AppVersion: '2.0.6.1', Title: TITLE, Thumbnail: legacy ? 'thumbnail.jpg' : preview, Preview: legacy ? preview : '', Desc: DESC,
-  Author: 'Glyphwall', License: legacy ? 'MIT' : 'See THIRD-PARTY.txt', Contact: '', Type: 1, FileName: 'index.html',
+  Author: 'Glyphwall', License: legacy ? 'MIT' : 'See THIRD-PARTY.txt', Contact: '', Type: hears ? 2 : 1, FileName: 'index.html',
   Arguments: '--pause-event true', IsAbsolutePath: false,
 }, null, 2));
 fs.writeFileSync(path.join(lively, 'LivelyProperties.json'), JSON.stringify(livelyProps(), null, 2));
@@ -92,7 +93,7 @@ copyScene(we);
 if (legacy && fs.existsSync(path.join(assets, 'preview.gif'))) fs.copyFileSync(path.join(assets, 'preview.gif'), path.join(we, 'preview.gif'));
 fs.writeFileSync(path.join(we, 'project.json'), JSON.stringify({
   title: TITLE, description: DESC, file: 'index.html', preview, type: 'web', version: 1,
-  tags: ['Abstract', 'Relaxing'], general: { properties: weProps(), supportsaudioprocessing: false },
+  tags: ['Abstract', 'Relaxing'], general: { properties: weProps(), supportsaudioprocessing: hears },
 }, null, 2));
 
 console.log(`✓ ${path.relative(root, zip)}  (v${VERSION}, ${Object.keys(livelyProps()).length} Lively properties)`);

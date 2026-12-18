@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ink Blade · Glyphwall</title>
+</head>
+<body>
+<script src="../../lib/glyphwall.js"></script>
+<script src="schema.js"></script>
+<script>
+(() => {
+'use strict';
+// ─────────────────────────────────────────────────────────────────────────────
+//  Ink Blade: an ink-wash night in text. Mountains in mist under a huge moon, bamboo bending
+//  in the wind you make, cherry petals drifting through.
+//
+//  A cut: a hair of light runs across the screen, the world holds its breath, then a paper-white
+//  frame and a crimson one, and the screen slides apart along the line. Letters spray off the
+//  seam, any bamboo it crossed falls, and the halves seal back up.
+//  Units: the screen is 2 units tall, y up, origin at the centre.
+// ─────────────────────────────────────────────────────────────────────────────
+const S = window.GW_SCHEMA;
+const { clamp, smooth } = GW;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const easeOut = u => 1 - Math.pow(1 - u, 3);
+const easeIO = u => u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+
+const GLSL = `
+#define GW_CODE
+uniform float uAsp, uT, uDrift, uPeaks;
+uniform vec2 uPar, uShake;
+uniform float uBend, uSway;
+uniform vec4 uMoon;              // centre, radius, blood (0..1)
+uniform float uMoonB, uMistA, uPetalD, uPagoda, uStarsA, uLantern;
+uniform vec3 uMoonC, uInkC, uMistC, uPetalC, uBladeC, uBloodC;
+uniform vec2 uPetalOff;          // how far the wind has carried the petals
+uniform vec4 uStorm;             // the blossom storm: centre, strength, how far it has turned
+uniform float uBlast;            // and how far it has been thrown out
+uniform vec4 uSlA[3];            // a cut: a point on it, its direction
+uniform vec4 uSlB[3];            //   head of the stroke along it, slide, gap, stroke light
+uniform vec4 uSlC[3];            //   time since the halves parted, letters turning on the seam, seed, 0
+uniform vec4 uBa[8];             // bamboo: base x, half width, flex, phase
+uniform vec4 uBc[8];             //   a cut stalk: cut height, tilt of the falling top, its drop, regrown height
+uniform int uNB;
+uniform vec2 uImp;               // impact frames: paper, crimson
+
+const vec4 LAY_A = vec4(-0.02, -0.24, -0.48, -0.76);   // base heights, far to near
+const vec4 LAY_B = vec4(0.70, 0.56, 0.44, 0.34);       // how tall
+const vec4 LAY_F = vec4(0.75, 1.1, 1.55, 2.2);         // how many peaks
+const vec4 LAY_P = vec4(0.015, 0.035, 0.06, 0.1);      // parallax with the cursor
+const vec4 BODY = vec4(0.075, 0.05, 0.03, 0.012);     // ink, far ridges paler
+const vec4 RIM = vec4(0.2, 0.27, 0.34, 0.42);          // moonlight on the ridge line
+const vec4 MISTD = vec4(0.3, 0.26, 0.22, 0.2);         // where down the slope the mist lies thickest
+
+float gHL[4], gHR[4];
+float gMist, gCloud, gDx, gFlip, gDebL;
+vec2 gQ0;
+vec3 gDebC;
+
+vec2 h22(vec2 p) { return vec2(hash12(p), hash12(p + 19.19)); }
+float peaks(float x, float seed) {
+  float s = 0.0, a = 0.55;
+  for (int i = 0; i < 4; i++) {
+    float n = vnoise(vec2(x, seed));
+    n = 1.0 - abs(n * 2.0 - 1.0);
+    s += a * n * n;
+    x = x * 2.1 + 3.7; a *= 0.4;
+  }
+  return s * 1.08;
+}
+float pagodaX() { return -0.46 * uAsp; }
+float pagodaTop() { return LAY_A[1] + LAY_B[1] * uPeaks * 0.62; }
+float ridgeH(int i, float x) {
+  float fi = float(i);
+  float h = LAY_A[i] + LAY_B[i] * uPeaks * pow(peaks(x * LAY_F[i] + fi * 13.7 + 2.0, fi * 7.1 + 1.3), 1.6);
+  if (i == 1 && uPagoda > 0.5) { float dx = x - pagodaX(); h = max(h, pagodaTop() - 1.3 * sqrt(dx * dx + 0.0036)); }
+  return h;
+}
+
+// The cuts: the newest cut splits the picture the older ones already split.
+vec2 cut(vec2 p, out vec3 light) {
+  light = vec3(0.0);
+  for (int i = 2; i >= 0; i--) {
+    vec4 A = uSlA[i], B = uSlB[i];
+    if (B.w <= 0.0 && B.z <= 0.0) continue;
+    vec2 d = A.zw, n = vec2(-d.y, d.x), r = p - A.xy;
+    float s = dot(r, n), a = dot(r, d);
+    if (B.w > 0.0) {                               // the stroke: a hair of light, only as far as it has run
+      float w = 0.0014 + 0.0024 * B.w;
+      float head = smoothstep(B.x + 0.02, B.x - 0.35, a);
+      light += mix(uBladeC, vec3(1.0), 0.6) * B.w * exp(-s * s / (w * w)) * head * 1.6;
+      light += uBladeC * B.w * 0.12 * exp(-abs(s) / 0.025) * head;
+    }
+    if (B.z > 0.0) {
+      float g = B.z;
+      if (abs(s) < g) { float k = 1.0 - abs(s) / g; light += mix(uBladeC, vec3(1.0), k * k) * (0.6 + 0.9 * k); return vec2(1e3); }
+      light += uBladeC * 0.55 * exp(-(abs(s) - g) / 0.003);   // the cut faces catch the light
+      float sd = s > 0.0 ? 1.0 : -1.0;
+      p -= sd * (d * B.y + n * g);
+    }
+  }
+  return p;
+}
+
+// Letters thrown off the seam: they fly out from the cut, slow, and fall.
+vec3 debris(vec2 p) {
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < 3; i++) {
+    float tau = uSlC[i].x;
+    if (tau <= 0.0 || tau > 1.5) continue;
+    vec2 d = uSlA[i].zw, n = vec2(-d.y, d.x);
+    vec2 r = p + vec2(0.0, 0.32 * tau * tau) - uSlA[i].xy;     // every piece falls the same way: undo it once
+    float a = dot(r, d), s = dot(r, n);
+    float bw = 0.03, b0 = floor(a / bw);
+    float life = 1.0 - tau / 1.5;
+    for (int k = -1; k <= 1; k++) {
+      float b = b0 + float(k);
+      float h = hash12(vec2(b, uSlC[i].z));
+      if (h > 0.7) continue;
+      float side = fract(h * 13.7) > 0.5 ? 1.0 : -1.0;
+      float v = 0.15 + 1.1 * fract(h * 31.1);
+      float ps = side * v * (1.0 - exp(-tau * 2.2)) / 2.2;
+      vec2 P = vec2((b + fract(h * 7.7)) * bw, ps);
+      float dd = length(vec2(a, s) - P);
+      float sz = 0.0095 * (0.6 + 0.8 * fract(h * 3.9)) * (0.45 + 0.55 * life);
+      c += mix(uBladeC, uBloodC, step(0.72, fract(h * 5.1))) * smoothstep(sz, sz * 0.3, dd) * (0.5 + 1.2 * life);
+    }
+  }
+  return c;
+}
+
+// Bamboo. A stalk bends with the wind (more the higher it goes) and sways; leaves hang off the top nodes.
+float stalkX(int i, float yy) { vec4 B = uBa[i]; return B.x + (uBend * B.z + uSway * sin(uT * (0.7 + 0.3 * B.z) + B.w) * 0.4) * yy * yy * 0.06; }
+vec2 stalk(int i, vec2 q, float lim) {
+  float yy = q.y + 1.05;
+  float bx = stalkX(i, yy), w = uBa[i].y, dx = q.x - bx;
+  if (abs(dx) < w && yy < lim) {
+    float u = dx / w;
+    float node = fract(yy / 0.27 + uBa[i].w * 0.37);
+    float ring = smoothstep(0.05, 0.0, abs(node - 0.03));
+    float lit = clamp(u * sign(uMoon.x - bx) * 0.5 + 0.5, 0.0, 1.0);
+    return vec2(0.03 + 0.28 * lit * lit + 0.18 * ring, 1.0);
+  }
+  for (int k = 0; k < 2; k++) {
+    float ly = 1.35 + float(k) * 0.3 + 0.12 * fract(uBa[i].w * (1.3 + float(k)));
+    if (ly > lim) break;
+    vec2 o = vec2(stalkX(i, ly), ly - 1.05), r = q - o;
+    if (dot(r, r) > 0.07) continue;
+    float sd = (fract(uBa[i].w * 3.7 + float(k) * 0.5) > 0.5 ? 1.0 : -1.0) * (k == 1 ? -1.0 : 1.0);
+    for (int j = 0; j < 3; j++) {
+      float th = 0.25 + 0.32 * float(j) + 0.1 * fract(uBa[i].w * 2.1 + float(k) * 0.7) - 0.18 * clamp(uBend, -2.0, 2.0) * sd + 0.07 * sin(uT * 1.7 + float(k + j) + uBa[i].w);
+      vec2 dir = vec2(sd * cos(th), -sin(th));
+      float a = dot(r, dir), v = dot(r, vec2(-dir.y, dir.x));
+      float Ll = 0.17 + 0.03 * float(j);
+      if (a > 0.0 && a < Ll) {
+        float wd = 0.026 * pow(sin(3.14159 * a / Ll), 0.7) * (1.0 - 0.45 * a / Ll);
+        if (abs(v) < wd) return vec2(0.03 + 0.22 * smoothstep(0.2, 1.0, 1.0 - abs(v) / wd) * step(0.0, v * sd * sign(uMoon.x - o.x)), 1.0);
+      }
+    }
+  }
+  return vec2(0.0);
+}
+vec2 bamboo(vec2 q) {
+  for (int i = 0; i < 8; i++) {
+    if (i >= uNB) break;
+    vec4 bc = uBc[i];
+    if (bc.x <= 0.0) { vec2 r = stalk(i, q, 9.0); if (r.y > 0.0) return r; continue; }
+    vec2 r = stalk(i, q, max(bc.x, bc.w));                    // what still stands, and what has grown back
+    if (r.y > 0.0) return r;
+    vec2 pv = vec2(stalkX(i, bc.x), bc.x - 1.05);            // the top, falling: tipping over and dropping
+    vec2 qq = pv + rot(q - pv + vec2(0.0, bc.z), -bc.y);
+    if (qq.y + 1.05 > bc.x) { r = stalk(i, qq, 9.0); if (r.y > 0.0) return r; }
+  }
+  return vec2(0.0);
+}
+
+float pagoda(vec2 q, out float lamp) {
+  lamp = 0.0;
+  float X = pagodaX() - uPar.x * LAY_P[1], yb = pagodaTop() - 0.06;
+  vec2 d = (q - vec2(X, yb)) * 0.55;
+  if (abs(d.x) > 0.06 || d.y < -0.03 || d.y > 0.2) return -1.0;
+  if (abs(d.x) < 0.032 && d.y < 0.004) return 0.02;          // the stone platform
+  float y = 0.004;
+  for (int k = 0; k < 5; k++) {
+    float fk = float(k), th = 0.027 - fk * 0.002, bw = 0.021 - fk * 0.0028, rw = bw + 0.017;
+    float yb2 = y + th * 0.62;
+    if (d.y >= y && d.y < yb2 && abs(d.x) < bw) {
+      if (k == 0 && abs(d.x) < 0.005 && d.y > y + 0.004 && d.y < y + 0.013) lamp = 1.0;
+      return 0.018;
+    }
+    float under = yb2 + 0.007 * pow(abs(d.x) / rw, 3.0), top = yb2 + 0.009 - 0.004 * abs(d.x) / rw;
+    if (d.y >= under && d.y < top + 0.002 && abs(d.x) < rw) {
+      float edge = smoothstep(0.003, 0.0, top + 0.002 - d.y);
+      return 0.02 + 0.2 * edge * clamp(d.x * sign(uMoon.x - X) / rw + 0.5, 0.0, 1.0);
+    }
+    y = top;
+  }
+  if (abs(d.x) < 0.0022 && d.y < y + 0.05) return 0.02 + 0.12 * step(0.7, fract((d.y - y) * 90.0));   // the spire
+  return -1.0;
+}
+
+vec3 petals(vec2 q) {
+  vec3 c = vec3(0.0);
+  vec2 pp = q;
+  if (uStorm.z > 0.0) {                             // the storm: petals on rings round its eye, inner rings faster
+    vec2 d = q - uStorm.xy;
+    float r = length(d) / (1.0 + uBlast), dr = 0.055, band = floor(r / dr);
+    if (band < 22.0) {
+      float rc = (band + 0.5) * dr, nA = max(5.0, floor(6.2831 * rc / 0.065));
+      float a = atan(d.y, d.x) - uStorm.w / (rc * 1.6 + 0.25);
+      float ac = fract(a / 6.2831 + band * 0.37) * nA;
+      vec2 cid = vec2(band, floor(ac));
+      float h = hash12(cid + 41.0);
+      if (h < uStorm.z * 0.95 * exp(-r * 0.75)) {
+        vec2 lo = vec2((r - rc) / dr, (fract(ac) - 0.5) * 6.2831 * rc / nA / dr) - (h22(cid) - 0.5) * 0.45;
+        vec2 l = rot(lo * (1.0 + uBlast), uT * (1.0 + 2.0 * h) + h * 20.0);    // thrown out, but still petal-sized
+        float flip = abs(cos(uT * 2.3 * (0.5 + h) + h * 9.0));
+        l.y /= max(0.25, flip);
+        l /= vec2(0.36, 0.21);
+        c += uPetalC * smoothstep(1.0, 0.35, dot(l, l)) * (0.5 + 0.6 * flip) * (1.0 - smoothstep(1.2, 2.8, uBlast));
+      }
+    }
+  }
+  for (int L = 0; L < 2; L++) {
+    float sc = L == 0 ? 9.0 : 5.0, fl = float(L);
+    vec2 g = (pp - vec2(uPetalOff.x, -uPetalOff.y) * (L == 0 ? 0.75 : 1.0)) * sc;
+    vec2 id = floor(g);
+    float h = hash12(id + fl * 17.0);
+    float dens = uPetalD * (L == 0 ? 0.16 : 0.08);
+    if (h > dens) continue;
+    vec2 ctr = id + 0.3 + 0.4 * h22(id + fl) + 0.12 * vec2(sin(uT * 1.3 + h * 40.0), cos(uT * 1.1 + h * 30.0));
+    vec2 l = rot(g - ctr, uT * (1.0 + 2.0 * h) + h * 20.0);
+    float flip = abs(cos(uT * 2.3 * (0.5 + h) + h * 9.0));
+    l.y /= max(0.25, flip);
+    l /= vec2(0.19, 0.11);
+    c += uPetalC * smoothstep(1.0, 0.35, dot(l, l)) * (0.4 + 0.5 * flip) * (L == 0 ? 0.85 : 1.1);
+  }
+  return c;
+}
+
+vec3 sky(vec2 q) {
+  vec3 moonT = mix(uMoonC, uBloodC, uMoon.w);
+  float dm = length(q - uMoon.xy), mr = uMoon.z, out_ = max(dm - mr, 0.0);
+  vec3 col = uMistC * mix(0.07, 0.01, smoothstep(-0.4, 1.0, q.y));
+  col += moonT * (exp(-out_ / 0.34) * 0.15 + exp(-out_ / 0.05) * 0.1) * uMoonB;
+  if (uStarsA > 0.0) {
+    vec2 sg = q * 70.0, sid = floor(sg);
+    float sh = hash12(sid + 3.3);
+    if (sh < 0.05 * uStarsA) {
+      float dd = length(sg - sid - 0.5 - (h22(sid) - 0.5) * 0.6);
+      col += uMoonC * smoothstep(0.33, 0.0, dd) * (0.22 + 0.18 * sin(uT * 1.7 + sh * 90.0)) * smoothstep(-0.1, 0.4, q.y) * smoothstep(mr * 1.3, mr * 2.2, dm);
+    }
+  }
+  if (dm < mr * 1.01) {
+    vec2 l = (q - uMoon.xy) / mr;
+    float maria = fbm(l * 2.2 + 7.0);
+    float surf = (0.98 - 0.3 * smoothstep(0.5, 0.72, maria)) * (0.8 + 0.2 * sqrt(max(0.0, 1.0 - dot(l, l))));
+    col = mix(col, moonT * surf * 1.3 * uMoonB, smoothstep(mr, mr - 0.004, dm));
+  }
+  float band = exp(-pow((q.y - uMoon.y) / 0.4, 2.0));
+  float cl = smoothstep(0.56, 0.74, gCloud) * band;                // ink clouds drawn across the moon
+  col *= 1.0 - 0.82 * cl;
+  col += moonT * 0.08 * smoothstep(0.48, 0.56, gCloud) * (1.0 - smoothstep(0.56, 0.62, gCloud)) * band * exp(-out_ / 0.5) * uMoonB;
+  return col;
+}
+
+vec3 scene(vec2 q) {
+  bool left = q.x < gQ0.x;
+  vec3 moonT = mix(uMoonC, uBloodC, uMoon.w);
+  int hit = -1;
+  float h = 0.0;
+  for (int i = 3; i >= 0; i--) {
+    float hi = left ? gHL[i] : gHR[i];
+    if (q.y < hi) { hit = i; h = hi; break; }
+  }
+  vec3 col;
+  float lamp = 0.0, pg = (hit < 2 && uPagoda > 0.5) ? pagoda(q, lamp) : -1.0;
+  if (pg >= 0.0) {
+    col = uInkC * pg + mix(uMoonC, vec3(1.0, 0.62, 0.3), 0.7) * lamp * uLantern;
+  } else if (hit >= 0) {
+    float fi = float(hit), depth = h - q.y;
+    float slope = (gHR[hit] - gHL[hit]) / (2.0 * gDx);
+    vec2 nrm = normalize(vec2(-slope, 1.0)), ld = normalize(vec2(uMoon.x - q.x, uMoon.y - q.y + 0.8));
+    float sh = clamp(dot(nrm, ld), 0.0, 1.0);
+    float tex = vnoise(vec2(q.x * 34.0 + fi * 9.0, q.y * 5.0));                  // dry brush
+    float body = BODY[hit] * (0.7 + 0.6 * tex);
+    float rim = RIM[hit] * exp(-depth / 0.0055) * (0.3 + 0.7 * sh);
+    float flank = 0.16 * sh * sh * exp(-depth / 0.07) * (1.0 - 0.15 * fi);
+    float near = exp(-abs(q.x - uMoon.x) / 1.1);                                  // mist is moonlit near the moon
+    col = uInkC * body + moonT * (rim + flank) * uMoonB;
+    float mist = exp(-pow((depth - MISTD[hit]) / (MISTD[hit] * 0.55), 2.0)) * uMistA;
+    mist *= smoothstep(0.35, 0.75, gMist) * 0.8 + 0.2;
+    col += uMistC * mist * (0.035 + 0.09 * near) * (0.7 + 0.6 * gMist);
+  } else col = sky(q);
+  if (uMistA > 0.0) {                                // banks of mist lying between the ridges
+    float bank = smoothstep(0.6, 0.85, gMist) * exp(-pow((q.y + 0.5) / 0.18, 2.0)) * 0.05 * uMistA;
+    col += uMistC * bank;
+  }
+  if (uNB > 0 && abs(q.x) > uAsp - 1.05) {
+    vec2 b = bamboo(q);
+    if (b.y > 0.0) col = uInkC * b.x + moonT * b.x * 0.15;
+  }
+  return col + petals(q);
+}
+
+void prep(vec2 p0, vec2 cu) {
+  vec2 ps = p0 + uShake;
+  vec3 l;
+  vec2 q = cut(ps, l);
+  if (q.x > 500.0) q = ps;
+  gQ0 = q; gDx = 0.25 * cu.x;
+  for (int i = 0; i < 4; i++) {
+    float par = uPar.x * LAY_P[i];
+    gHL[i] = ridgeH(i, q.x - gDx + par);
+    gHR[i] = ridgeH(i, q.x + gDx + par);
+  }
+  gMist = fbm(vec2(q.x * 1.3 - uDrift, q.y * 4.5));
+  gCloud = fbm(vec2(q.x * 0.8 - uDrift * 0.6, q.y * 6.5) + 3.1);
+  gDebC = debris(ps); gDebL = lumOf(gDebC);
+  gFlip = 0.0;
+  for (int i = 0; i < 3; i++) if (uSlC[i].y > 0.0) {
+    vec2 d = uSlA[i].zw;
+    float s = dot(ps - uSlA[i].xy, vec2(-d.y, d.x));
+    gFlip = max(gFlip, uSlC[i].y * smoothstep(0.035, 0.0, abs(s)));
+  }
+}
+vec3 world(vec2 p) {
+  vec3 light;
+  vec2 q = cut(p + uShake, light);
+  vec3 col = q.x > 500.0 ? vec3(0.0) : scene(q);
+  return col + light + gDebC;
+}
+float sceneCode(float code, float L, vec2 p0, vec2 cid, float tq) {
+  if (gDebL > 0.12) return randCode(hash12(cid * 1.3 + vec2(tq, 1.7)), 0.35);
+  if (gFlip > 0.0 && L > 0.05 && hash12(cid + vec2(tq * 0.37, 3.3)) < gFlip) return randCode(hash12(cid * 0.7 + vec2(tq * 1.9, 5.1)), 0.3);
+  return code;
+}
+vec3 post(vec3 col, vec2 p0) {                       // impact frames: ink on white paper, then on crimson
+  float k = 1.0 - min(lumOf(col) * 1.7, 1.0);
+  if (uImp.x > 0.0) col = mix(col, vec3(0.94, 0.91, 0.85) * k, uImp.x);
+  if (uImp.y > 0.0) col = mix(col, uBloodC * 1.15 * k, uImp.y);
+  return col;
+}
+`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  State
+// ─────────────────────────────────────────────────────────────────────────────
+const SL = { draw: 0.07, beat: 0.27, split: 0.2, hold: 0.42, seal: 0.5, fade: 0.6 };
+let C = null, st = null;
+const E = {
+  t: 0, ts: 1, drift: 0, pOff: [0, 0], gust: 0, vx: 0, lastCur: null, bend: 0, bv: 0, sway: 0.3, par: [0, 0],
+  slashes: [], queue: [], cuts: 0, impT: -99, impBig: false, shakeA: 0, shake: [0, 0], paper: 0, crim: 0,
+  ult: null, storm: [0, 0, 0, 0], blast: 0, blood: 0, bloodT: 0, petalBoost: 0, bamboo: [], col: null,
+  nextGust: 0, nextCut: 0, nextKnock: 0, windNow: 0,
+};
+const SLA = new Float32Array(12), SLB = new Float32Array(12), SLC = new Float32Array(12), BA = new Float32Array(32), BC = new Float32Array(32);
+const nextGap = s => s > 0 ? s * rnd(0.7, 1.3) : 1e9;
+
+function layoutBamboo() {
+  const asp = GW.view ? GW.view.aspect : 1.6;
+  let seed = 11;
+  const r = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const old = E.bamboo;
+  E.bamboo = [];
+  for (let i = 0; i < 8; i++) {
+    const side = i % 2 ? 1 : -1, k = i >> 1;
+    E.bamboo.push({ x: side * (asp - 0.07 - k * 0.15 - r() * 0.05), w: 0.012 + r() * 0.007 + (3 - k) * 0.005, flex: 0.6 + r() * 0.7, ph: r() * 6.28, side, cut: old[i] ? old[i].cut : null });
+  }
+}
+function stalkX(b, yy) { return b.x + (E.bend * b.flex + E.sway * Math.sin(E.t * (0.7 + 0.3 * b.flex) + b.ph) * 0.4) * yy * yy * 0.06; }
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Cuts
+// ─────────────────────────────────────────────────────────────────────────────
+function slash(q, ang, o = {}) {
+  const asp = GW.view ? GW.view.aspect : 1.6;
+  if (!q) q = [rnd(-0.55, 0.55) * asp, rnd(-0.45, 0.45)];
+  if (ang == null && GW.qp.has('ang')) ang = +GW.qp.get('ang');
+  if (ang == null) { const a = rnd(0.28, 0.75); ang = (Math.random() < 0.5 ? a : Math.PI - a) + (Math.random() < 0.5 ? Math.PI : 0); }
+  const s = { t0: st.time, c: q.slice(), d: [Math.cos(ang), Math.sin(ang)], beat: o.beat != null ? o.beat : SL.beat, size: o.size || 1,
+    sound: o.sound || 'full', parted: false, seed: rnd(0, 100), head: -4, slide: 0, gap: 0, stroke: 0, tau: 0, flip: 0 };
+  E.slashes.push(s);
+  while (E.slashes.length > 3) E.slashes.shift();
+  E.cuts++;
+  E.nextCut = st.time + nextGap(C.autoCut);
+  if (s.sound !== 'none') Snd.slash(s);
+  return s;
+}
+function cross(q) {
+  q = q || (st.cursorOn ? st.cursor.slice() : null) || [0, 0];
+  const a = rnd(0.55, 0.85);
+  slash(q, a + Math.PI, { sound: 'shing', beat: SL.beat + 0.12 });
+  E.queue.push({ t: st.time + 0.12, f: () => slash(q, Math.PI - a, { sound: 'full', size: 1.25 }) });
+}
+function impact(s) {
+  if (st.time - E.impT > 0.04) E.impT = st.time; E.impBig = s.size > 1.4;
+  E.shakeA = 0.011 * s.size;
+  E.gust += 0.45 * Math.sign(s.d[0] || 1) * s.size;
+  cutBamboo(s);
+}
+function cutBamboo(s) {
+  const nb = Math.round(C.bamboo);
+  for (let i = 0; i < nb; i++) {
+    const b = E.bamboo[i];
+    if (b.cut) continue;
+    let prev = null;
+    for (let a = -4; a <= 4; a += 0.005) {
+      const x = s.c[0] + s.d[0] * a, y = s.c[1] + s.d[1] * a;
+      if (y < -0.95 || y > 1.0) { prev = null; continue; }
+      const f = x - stalkX(b, y + 1.05);
+      if (prev !== null && (f > 0) !== (prev > 0)) { b.cut = { t0: st.time, yc: y + 1.05, dir: -b.side * rnd(0.6, 1.1) }; break; }
+      prev = f;
+    }
+  }
+}
+function stepSlashes() {
+  let freeze = false;
+  for (const s of E.slashes) {
+    const t = st.time - s.t0, tI = SL.draw + s.beat, S0 = 0.15 * s.size, G0 = 0.013 * s.size;
+    s.head = -4 + 8 * easeOut(clamp(t / SL.draw, 0, 1));
+    if (t < tI) {
+      s.slide = 0; s.gap = 0; s.tau = 0; s.flip = 0;
+      s.stroke = t < SL.draw ? 1 : 0.85 + 0.15 * Math.sin(t * 90);
+      if (t >= SL.draw) freeze = true;
+      continue;
+    }
+    if (!s.parted) { s.parted = true; impact(s); }
+    const u = t - tI, tSeal = SL.split + SL.hold;
+    if (u < SL.split) { const e = easeOut(u / SL.split); s.slide = S0 * e; s.gap = G0 * e; s.stroke = 1 - e; }
+    else if (u < tSeal) { s.slide = S0; s.gap = G0; s.stroke = 0; }
+    else if (u < tSeal + SL.seal) { const e = easeIO((u - tSeal) / SL.seal); s.slide = S0 * (1 - e); s.gap = G0 * (1 - e); s.stroke = 0.45 * e; }
+    else { s.slide = 0; s.gap = 0; s.stroke = 0.45 * (1 - clamp((u - tSeal - SL.seal) / SL.fade, 0, 1)); }
+    s.tau = u + 0.001;
+    s.flip = u > tSeal ? 0.6 * (1 - clamp((u - tSeal) / (SL.seal + SL.fade), 0, 1)) : 0;
+  }
+  E.slashes = E.slashes.filter(s => st.time - s.t0 < SL.draw + s.beat + SL.split + SL.hold + SL.seal + SL.fade + 0.05);
+  SLA.fill(0); SLB.fill(0); SLC.fill(0);
+  const base = 3 - E.slashes.length;                // the newest always last
+  E.slashes.forEach((s, k) => {
+    const i = (base + k) * 4;
+    SLA.set([s.c[0], s.c[1], s.d[0], s.d[1]], i);
+    SLB.set([s.head, s.slide, s.gap, s.stroke], i);
+    SLC.set([s.tau, s.flip, s.seed, 0], i);
+  });
+  return freeze;
+}
+function stepBamboo() {
+  for (let i = 0; i < 8; i++) {
+    const b = E.bamboo[i];
+    BA.set([b.x, b.w, b.flex, b.ph], i * 4);
+    if (!b.cut) { BC.set([0, 0, 0, 0], i * 4); continue; }
+    const t = st.time - b.cut.t0;
+    const grow = t < 1.7 ? 0 : b.cut.yc + (t - 1.7) * 0.8;
+    if (grow > 2.3) { b.cut = null; BC.set([0, 0, 0, 0], i * 4); continue; }
+    BC.set([b.cut.yc, b.cut.dir * Math.min(1.5, 1.0 * t * t), 0.55 * t * t, grow], i * 4);
+  }
+}
+
+function gust(dir) {
+  E.gust += (dir || (Math.random() < 0.5 ? -1 : 1)) * rnd(0.9, 1.4);
+  E.petalBoost = 1;
+  E.nextGust = st.time + nextGap(C.autoGust);
+  Snd.gust(E.gust);
+}
+function nextTheme() {
+  const keys = Object.keys(S.THEMES), i = keys.indexOf(C.theme);
+  GW.set({ theme: keys[(i + 1) % keys.length] });
+  Snd.chime();
+}
+
+// The blossom storm. The moon bleeds, the wind wheels the petals into a storm round the cursor, then the
+// world holds dead still with every petal hanging in the air, three cuts land at once, and the storm is
+// thrown apart. The halves seal, the moon pales, the petals come down slowly.
+const ULT = { rise: 0.7, storm: 4.3, still: 0.6 };
+const ULT_HIT = ULT.rise + ULT.storm + ULT.still;
+function ultimate() {
+  if (E.ult) return;
+  const asp = GW.view ? GW.view.aspect : 1.6;
+  const c = st.cursorOn ? [clamp(st.cursor[0], -asp * 0.7, asp * 0.7), clamp(st.cursor[1], -0.6, 0.6)] : [0, 0.05];
+  E.ult = { t0: st.time, c, cut: false };
+  E.storm = [c[0], c[1], 0, E.storm[3]];
+  Snd.storm(ULT_HIT);
+}
+function stepUlt(dt) {
+  const u = E.ult;
+  if (!u) { E.bloodT = 0; return false; }
+  const t = st.time - u.t0;
+  let freeze = false;
+  E.bloodT = t < ULT_HIT + 1.2 ? 1 : 0;
+  if (t < ULT.rise) E.storm[2] = 0.15 * t / ULT.rise;
+  else if (t < ULT.rise + ULT.storm) {
+    const k = (t - ULT.rise) / ULT.storm;
+    E.storm[2] = 0.15 + 0.85 * smooth(0, 1, k);
+    E.gust = (0.6 + 1.4 * k) * Math.sin(t * 1.9) + 0.6 * k;
+  } else if (t < ULT_HIT) freeze = true;
+  else E.storm[2] = Math.max(0, E.storm[2] - dt * 0.3);
+  if (!u.cut && t >= ULT_HIT - 0.72) {               // three cuts drawn one after another, all landing at the same instant
+    u.cut = true;
+    [0.42, Math.PI - 0.5, 1.47].forEach((a, k) => {
+      const at = k * 0.1, beat = ULT_HIT - t - at - SL.draw;
+      E.queue.push({ t: st.time + at, f: () => slash([u.c[0] + rnd(-0.03, 0.03), u.c[1] + rnd(-0.03, 0.03)], a + (k === 1 ? Math.PI : 0), { size: 1.7, beat, sound: 'none' }) });
+    });
+  }
+  if (t >= ULT_HIT && !u.blown) { u.blown = true; E.petalBoost = 1.5; }
+  E.storm[3] += dt * E.ts * 3.2 * Math.max(E.storm[2], 0.3);
+  E.blast = t < ULT_HIT ? 0 : 3 * (1 - Math.exp(-(t - ULT_HIT) * 1.6));
+  if (t > ULT_HIT + 4.5) E.ult = null;
+  return freeze;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Sound: a held reed chord in the night air, koto, a bamboo knocker in the garden;
+//  the blade (a bright ring, the world dropping away, a drum), wind in the bamboo.
+// ─────────────────────────────────────────────────────────────────────────────
+const M = GW.mtof;
+const SCALE = [50, 51, 55, 57, 58, 62, 63, 67, 69, 70, 74, 75, 79, 81];     // D, in the old five-note scale
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const Snd = GW.soundKit({
+  reverb: [4.5, 2.6],
+  bed() {
+    const c = this.ctx, out = c.createGain(); out.gain.value = 0;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2200; lp.Q.value = 0.3;
+    out.connect(lp); this.send(lp, 0.7, 0.6);
+    const nodes = [];
+    [[38, 0.07, 'sine'], [55, 0.045, 'sine'], [62, 0.04, 'triangle'], [69, 0.03, 'triangle'], [70, 0.016, 'triangle'], [74, 0.022, 'triangle'], [79, 0.009, 'sine']].forEach(([m, g, type]) => {
+      for (const det of [-1, 1]) {
+        const o = c.createOscillator(); o.type = type; o.frequency.value = M(m) * (1 + det * 0.0012);
+        const gg = c.createGain(); gg.gain.value = g * 0.5;
+        const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = 0.025 + 0.05 * Math.random(); lg.gain.value = g * 0.42;
+        lfo.connect(lg); lg.connect(gg.gain);
+        o.connect(gg); gg.connect(out); o.start(); lfo.start(); nodes.push(o, lfo);
+      }
+    });
+    out.gain.setTargetAtTime(0.55, c.currentTime, 3);
+    this.bedNodes = { out, nodes };
+  },
+  unbed() {
+    const b = this.bedNodes; if (!b) return;
+    b.out.gain.setTargetAtTime(0, this.ctx.currentTime, 0.7);
+    setTimeout(() => b.nodes.forEach(o => { try { o.stop(); } catch (e) { /* stopped */ } }), 4000);
+    this.bedNodes = null;
+  },
+  tickMs: 350, musicDelay: 2.5,
+  tick() {
+    if (this.ctx.currentTime < this.musicT - 0.5) return;
+    const t = Math.max(this.musicT, this.ctx.currentTime + 0.05);
+    if (!E.ult) this.phrase(t - this.ctx.currentTime);
+    this.musicT = t + 7 + Math.random() * 6;
+  },
+  phrase(d, down) {                                  // a few koto notes: steps, a grace note now and then, a pressed note that bends
+    const n = 3 + Math.floor(Math.random() * 4), b = this.pcm(n * 0.75 + 3.4);
+    let idx = down ? SCALE.length - 2 : 5 + Math.floor(Math.random() * 4), t = 0.05;
+    this.pluck(b, 0.05, M(SCALE[Math.max(0, idx - 5)] - 12), 0.06, 3.2, -0.2, 0.3);
+    for (let k = 0; k < n; k++) {
+      const m = SCALE[idx], pan = rnd(-0.5, 0.5);
+      if (Math.random() < 0.22 && idx + 1 < SCALE.length) this.pluck(b, t, M(SCALE[idx + 1]), 0.07, 0.5, pan, 0.6);
+      const tt = t + (Math.random() < 0.22 ? 0.07 : 0);
+      this.pluck(b, tt, M(m), 0.15, 2.8, pan, 0.55, Math.random() < 0.16 ? 1 : 0, 0.4);
+      t = tt + pick([0.3, 0.42, 0.55, 0.8]);
+      idx = clamp(idx + (down ? pick([-1, -1, -2, 1]) : pick([-2, -1, -1, 1, 1, 2])), 0, SCALE.length - 1);
+    }
+    this.play(b, d, 1, 0.45, true);
+  },
+  knock() {                                          // the bamboo knocker: a hollow "kon", then the water running out of it
+    if (!this.ok('knock') || !this.ok(this.keys.bed)) return;
+    const b = this.pcm(1.6), pan = rnd(-0.6, 0.6);
+    this.mode(b, 0, 340, 0.16, 0.09, pan); this.mode(b, 0, 690, 0.07, 0.045, pan); this.mode(b, 0, 1130, 0.035, 0.02, pan);
+    this.burst(b, 0, { g: 0.05, tau: 0.008, lp: 3000, pan });
+    for (let k = 0; k < 5; k++) this.drop(b, 0.18 + k * rnd(0.07, 0.16), rnd(700, 1300), 0.04 * (1 - k * 0.15), pan + rnd(-0.1, 0.1));
+    this.play(b, 0, 1, 0.5, true);
+  },
+  slash(s) {
+    if (!this.ok()) return;
+    const tI = SL.draw + s.beat, pan = clamp(s.c[0] / 1.6, -0.8, 0.8), big = s.size > 1.1;
+    const tS = tI + SL.split + SL.hold + SL.seal;
+    const b = this.pcm(s.sound === 'shing' ? 0.9 : tS + 2.8);
+    this.burst(b, 0, { g: 0.1, a: 0.004, tau: 0.028, lp: 7000, lp2: 2600, pan: -pan * 0.5 });     // air parting
+    this.mode(b, 0.004, 2637, 0.04, 0.36, pan); this.mode(b, 0.004, 3951, 0.02, 0.2, pan); this.mode(b, 0.004, 5274, 0.01, 0.11, pan);
+    if (s.sound === 'shing') { this.play(b, 0, 1, 0.4); return; }
+    this.duck(26, SL.draw * 0.6, s.beat + SL.draw * 0.4, 1.3);      // the beat of silence: the world drops away
+    const hit = this.pcm(2.2);
+    this.mode(hit, 0, big ? 56 : 64, 0.75, 0.5, 0, 0.5, 0.045); this.mode(hit, 0, 128, 0.3, 0.28); this.mode(hit, 0, 192, 0.12, 0.18);
+    this.burst(hit, 0, { g: 0.32, tau: 0.16, lp: 1800, lp2: 150 });
+    this.mode(hit, 0, 1480, 0.07, 0.025); this.burst(hit, 0, { g: 0.08, tau: 0.01, lp: 5000 });
+    this.drive(hit, 1.7, big ? 0.56 : 0.48);
+    this.mixIn(b, hit, tI);
+    this.mode(b, tI + 0.01, 2637, 0.018, 1.2, pan * 0.5); this.mode(b, tI + 0.01, 2641.5, 0.014, 1.2, -pan * 0.5);   // the cut singing
+    const rc = this.pcm(0.9);                        // a koto chord played backwards, landing as the halves close
+    [62, 67, 69, 74].forEach((m, i) => this.pluck(rc, 0, M(m), 0.06, 0.9, (i - 1.5) * 0.3, 0.6));
+    this.mixIn(b, this.reverse(rc), tS - 0.9);
+    this.pluck(b, tS, M(74), 0.07, 2.5, 0, 0.5);
+    this.play(b, 0, 1, 0.45);
+  },
+  gust(dir) {                                        // wind through the bamboo: stalks knocking, the strings brushed
+    if (!this.ok()) return;
+    const b = this.pcm(3.2), side = Math.sign(dir || 1);
+    for (let k = 0; k < 9; k++) {
+      const t = rnd(0.05, 1.5), pan = (Math.random() < 0.5 ? -1 : 1) * rnd(0.5, 0.95), f = rnd(560, 980);
+      this.mode(b, t, f, 0.09, 0.03, pan); this.mode(b, t, f * 2.4, 0.03, 0.012, pan);
+    }
+    const run = [62, 63, 67, 69, 70, 74, 75];
+    (side > 0 ? run : run.slice().reverse()).forEach((m, i) => this.pluck(b, 0.1 + i * 0.045, M(m), 0.07, 1.6, side * (i / 6 - 0.5), 0.6));
+    this.play(b, 0, 1, 0.5);
+  },
+  chime() {
+    if (!this.ok()) return;
+    const b = this.pcm(3);
+    [62, 67, 70, 74].forEach((m, i) => this.pluck(b, i * 0.11, M(m + 12), 0.11, 2.2, (i - 1.5) * 0.4, 0.6));
+    this.play(b, 0, 1, 0.55);
+  },
+  // The storm: drums rolling faster and louder, a koto note trembling and climbing, a chord rising under it;
+  // dead silence for the still, three rings for the three cuts, then the great drum and a falling koto line.
+  storm(T) {
+    if (!this.ok()) return;
+    this.duck(20, 0, T + 0.3, 3.5, 0.4);
+    const R = ULT.rise + ULT.storm, b = this.pcm(R + 0.6);
+    for (let t = 0.6, k = 0; t < R; k++) {
+      const u = (t - 0.6) / (R - 0.6);
+      this.mode(b, t, rnd(68, 76), 0.12 + 0.32 * u * u, 0.24, rnd(-0.3, 0.3), 0.3, 0.04);
+      this.burst(b, t, { g: 0.04 + 0.1 * u, tau: 0.06, lp: 900, lp2: 200 });
+      t += 0.42 * Math.pow(1 - u, 1.6) + 0.06;
+    }
+    for (let t = 1.0, i = 5; t < R - 0.05; t += 0.07) {
+      if ((t - 1.0) % 0.62 < 0.07) i = Math.min(SCALE.length - 1, i + 1);
+      this.pluck(b, t, M(SCALE[i]), 0.035 + 0.03 * (t / R), 0.25, Math.sin(t * 3) * 0.4, 0.7);
+    }
+    this.drive(b, 1.3, 0.5);
+    this.play(b, 0, 1, 0.45);
+    this.swell([50, 57, 62, 63, 69], R, 0.02);
+    const t0 = E.ult ? E.ult.t0 : st.time;
+    setTimeout(() => this.finale(T, st.time - t0), Math.max(0, (R - 1.6) * 1000));
+  },
+  finale(T, now) {
+    if (!this.ok()) return;
+    const d = T - now;                               // seconds from now to the cuts landing
+    const P = 1.2, b = this.pcm(P + 7);
+    [0, 0.1, 0.2].forEach((o, k) => {                // three rings for the three cuts
+      const t = P - 0.72 + o + 0.004, pan = (k - 1) * 0.6;
+      this.mode(b, t, 2637 * (1 + k * 0.122), 0.035, 0.3, pan); this.mode(b, t, 3951 * (1 + k * 0.122), 0.016, 0.18, pan);
+      this.burst(b, t, { g: 0.08, a: 0.004, tau: 0.025, lp: 7000, lp2: 2600, pan: -pan });
+    });
+    const rc = this.pcm(0.7);                        // breathing in, backwards
+    [62, 67, 69, 74, 79].forEach((m, i) => this.pluck(rc, 0, M(m), 0.07, 0.7, (i - 2) * 0.3, 0.65));
+    this.mixIn(b, this.reverse(rc), P - 0.7);
+    const hit = this.pcm(3);
+    this.mode(hit, 0, 40, 0.9, 0.9, 0, 0.55, 0.06); this.mode(hit, 0, 62, 0.5, 0.5, 0, 0.4, 0.05); this.mode(hit, 0, 124, 0.22, 0.3); this.mode(hit, 0, 186, 0.1, 0.2);
+    this.burst(hit, 0, { g: 0.45, tau: 0.35, lp: 1600, lp2: 90 });
+    this.mode(hit, 0, 1480, 0.1, 0.03); this.burst(hit, 0, { g: 0.1, tau: 0.012, lp: 5000 });
+    this.drive(hit, 1.9, 0.62);
+    this.mixIn(b, hit, P);
+    this.mode(b, P + 0.01, 2637, 0.024, 2.2, 0.4); this.mode(b, P + 0.01, 2641.5, 0.02, 2.2, -0.4);
+    let t = P + 1.1;
+    [81, 79, 75, 74, 70, 69, 67, 62].forEach((m, i) => { this.pluck(b, t, M(m), 0.09, 3, Math.sin(i) * 0.5, 0.5, i === 3 ? 1 : 0, 0.4); t += i % 3 === 2 ? 0.7 : 0.38; });
+    this.pluck(b, t + 0.3, M(50), 0.08, 4, 0, 0.35);
+    this.play(b, d - P, 1, 0.5);
+    [74, 79, 81, 86].forEach((m, i) => this.obell(M(m), this.T(d + 0.4 + i * 0.15), 0.025, 2.4, (i - 1.5) * 0.4));
+  },
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  The wallpaper
+// ─────────────────────────────────────────────────────────────────────────────
+function themeCols() {
+  const P = GW.palette(), h = GW.hex;
+  return { moon: h(P.moonColor), mist: h(P.mistColor), ink: h(P.inkColor), petal: h(P.petalColor), blade: h(P.bladeColor), blood: h(P.bloodColor) };
+}
+const doAct = (what, q) => {
+  if (what === 'slash') slash(q); else if (what === 'cross') cross(q); else if (what === 'gust') gust(); else if (what === 'theme') nextTheme();
+};
+const keyAct = { ' ': () => slash(st.cursorOn ? st.cursor : null), x: () => cross(), X: () => cross(), g: () => gust(), G: () => gust(), t: nextTheme, T: nextTheme, u: ultimate, U: ultimate, m: ultimate, M: ultimate };
+
+GW.start({
+  id: 'ink-blade', name: 'Ink Blade', schema: S, accent: '#ff5a5a',
+  glsl: GLSL,
+  soundKeys: ['music', 'ambience', 'sfx', 'knock'],
+  help: 'Click: cut &middot; Double-click: cross cut &middot; Right-click: gust &middot; Middle-click: gust &middot; Scroll: wind &middot; Hold: the blossom storm<br>Keys: Space cut &middot; X cross &middot; G gust &middot; T colours &middot; U storm &middot; S sound &middot; H HUD &middot; P settings',
+  init() {
+    C = GW.cfg; st = GW.st;
+    E.col = themeCols();
+    E.nextGust = st.time + nextGap(C.autoGust) * 0.5;
+    E.nextCut = st.time + nextGap(C.autoCut);
+    E.nextKnock = st.time + rnd(12, 30);
+  },
+  resize() { layoutBamboo(); },
+  config(prev) {
+    if (C.autoGust !== prev.autoGust) E.nextGust = st.time + nextGap(C.autoGust);
+    if (C.autoCut !== prev.autoCut) E.nextCut = st.time + nextGap(C.autoCut);
+  },
+  busy() { return E.slashes.length > 0 || E.queue.length > 0 || !!E.ult || Math.abs(E.gust) > 0.05 || Math.abs(E.bv) > 0.02 || E.bamboo.some(b => b.cut) || E.blood > 0.01; },
+  update(dt) {
+    E.queue = E.queue.filter(e => { if (st.time >= e.t) { e.f(); return false; } return true; });
+    const freezeS = stepSlashes(), freezeU = stepUlt(dt);
+    const freeze = freezeS || freezeU;
+    E.ts = freeze ? 0 : E.ts + (1 - E.ts) * Math.min(1, dt * 6);
+    const sdt = dt * E.ts;
+    E.t += sdt;
+    // wind: the setting, gusts, and how fast you move the cursor
+    if (st.cursorOn && E.lastCur) { const vx = (st.cursor[0] - E.lastCur[0]) / Math.max(dt, 1e-3); E.vx += (vx - E.vx) * Math.min(1, dt * 6); } else E.vx *= Math.exp(-dt * 3);
+    E.lastCur = st.cursorOn ? st.cursor.slice() : null;
+    E.gust *= Math.exp(-sdt / 1.4);
+    E.petalBoost *= Math.exp(-dt / 2.5);
+    const wind = C.wind + E.gust + clamp(E.vx * 0.12, -1.2, 1.2) * C.cursorWind;
+    E.windNow = wind;
+    E.bv += ((wind - E.bend) * 16 - E.bv * 3.2) * sdt;    // bamboo is a spring: it whips and settles
+    E.bend += E.bv * sdt;
+    E.sway = 0.25 + 0.55 * Math.min(1.5, Math.abs(wind));
+    E.pOff[0] += sdt * (0.03 + 0.16 * wind); E.pOff[1] += sdt * (0.045 + 0.02 * Math.abs(wind));
+    E.drift += sdt * (0.006 + 0.03 * wind);
+    const pt = st.cursorOn ? st.cursor : [0, 0], pk = Math.min(1, dt * 2) * (C.parallax > 0 ? 1 : 0);
+    E.par[0] += (pt[0] * C.parallax - E.par[0]) * pk; E.par[1] += (pt[1] * C.parallax - E.par[1]) * pk;
+    E.blood += (E.bloodT - E.blood) * Math.min(1, dt * (E.bloodT > E.blood ? 1.6 : 0.4));
+    const sk = E.shakeA * Math.exp(-(st.time - E.impT) / 0.1);
+    E.shake = sk > 1e-4 ? [rnd(-1, 1) * sk, rnd(-1, 1) * sk] : [0, 0];
+    const dI = st.time - E.impT, fp = E.impBig ? 0.075 : 0.05;
+    E.paper = dI >= 0 && dI < fp ? 1 : 0; E.crim = dI >= fp && dI < 2 * fp ? 1 : 0;
+    stepBamboo();
+    const tc = themeCols(), k = Math.min(1, dt * 2.5);
+    for (const n in tc) for (let i = 0; i < 3; i++) E.col[n][i] += (tc[n][i] - E.col[n][i]) * k;
+    if (C.autoGust > 0 && st.time > E.nextGust && !E.ult) gust();
+    if (C.autoCut > 0 && st.time > E.nextCut && !E.ult) slash(null);
+    if (st.time > E.nextKnock) { E.nextKnock = st.time + rnd(30, 65); if (!E.ult) Snd.knock(); }
+  },
+  uniforms(gl, u) {
+    const asp = GW.view.aspect, c = E.col;
+    gl.uniform1f(u.uAsp, asp); gl.uniform1f(u.uT, E.t); gl.uniform1f(u.uDrift, E.drift); gl.uniform1f(u.uPeaks, C.peaks);
+    gl.uniform2f(u.uPar, E.par[0], E.par[1]); gl.uniform2f(u.uShake, E.shake[0], E.shake[1]);
+    gl.uniform1f(u.uBend, E.bend); gl.uniform1f(u.uSway, E.sway);
+    gl.uniform4f(u.uMoon, C.moonX * asp, C.moonY, C.moonSize, E.blood);
+    gl.uniform1f(u.uMoonB, C.moonBright); gl.uniform1f(u.uMistA, C.mist);
+    gl.uniform1f(u.uPetalD, C.petals + E.petalBoost * 0.9 + E.storm[2] * 0.4);
+    gl.uniform1f(u.uPagoda, C.pagoda ? 1 : 0); gl.uniform1f(u.uStarsA, C.stars);
+    gl.uniform1f(u.uLantern, 0.75 + 0.25 * Math.sin(E.t * 7.3) * Math.sin(E.t * 3.1));
+    gl.uniform3fv(u.uMoonC, c.moon); gl.uniform3fv(u.uInkC, c.ink); gl.uniform3fv(u.uMistC, c.mist);
+    gl.uniform3fv(u.uPetalC, c.petal); gl.uniform3fv(u.uBladeC, c.blade); gl.uniform3fv(u.uBloodC, c.blood);
+    gl.uniform2f(u.uPetalOff, E.pOff[0], E.pOff[1]);
+    gl.uniform4fv(u.uStorm, E.storm); gl.uniform1f(u.uBlast, E.blast);
+    gl.uniform4fv(u.uSlA, SLA); gl.uniform4fv(u.uSlB, SLB); gl.uniform4fv(u.uSlC, SLC);
+    gl.uniform4fv(u.uBa, BA); gl.uniform4fv(u.uBc, BC);
+    gl.uniform1i(u.uNB, Math.round(C.bamboo));
+    gl.uniform2f(u.uImp, E.paper, E.crim);
+  },
+  gesture(name, x, y) {
+    if (name === 'click') { if (C.click === 'slash') slash([x, y]); }
+    else if (name === 'dbl') doAct(C.dblclick, [x, y]);
+    else if (name === 'right') doAct(C.rightclick, [x, y]);
+    else if (name === 'middle') doAct(C.middleclick, [x, y]);
+    else if (name === 'wheel') { if (C.wheel === 'wind') GW.set({ wind: +clamp(C.wind - x * 0.08, 0, 1.5).toFixed(2) }); }
+    else if (name === 'holdStart') E.gust += 0.4;
+    else if (name === 'ultimate') ultimate();
+  },
+  actions: { slash: () => slash(null), cross: () => cross(null), gust: () => gust(), theme: nextTheme, ultimate },
+  key(k) { const f = keyAct[k]; if (f) f(); },
+  hud() {
+    let s = `INK BLADE\nWIND ${E.windNow >= 0 ? '→' : '←'} ${Math.abs(E.windNow).toFixed(2)}\nCUTS ${E.cuts}`;
+    if (E.ult) s += st.time - E.ult.t0 < ULT_HIT ? '\nBLOSSOM STORM' : '\n·';
+    return s;
+  },
+  state() { return { cuts: E.cuts, storm: !!E.ult, slashes: E.slashes.length, wind: +E.windNow.toFixed(2) }; },
+  sound: Snd,
+});
+if (GW.qp.has('debug')) window.__ib = { E, Snd };
+})();
+</script>
+</body>
+</html>

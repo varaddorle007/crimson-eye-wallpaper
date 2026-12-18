@@ -46,10 +46,10 @@ namespace CrimsonEye
                 if (!settingsMode) core.IsMuted = !(bool)hostObject["audio"];
 
                 var host = new Dictionary<string, object>(hostObject); host.Remove("audio");
-                string js = "window.__CE_HOST=" + Store.Json(host) + ";";
+                string js = "if (window.top !== window) return; window.__CE_HOST=" + Store.Json(host) + ";";
                 if (settingsMode)   // the page talks to its host through webkit.messageHandlers.ce on macOS; give it the same on WebView2
                     js += "window.webkit={messageHandlers:{ce:{postMessage:function(m){window.chrome.webview.postMessage(m);}}}};";
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(js);
+                await core.AddScriptToExecuteOnDocumentCreatedAsync("(() => {" + js + "})();");
                 core.WebMessageReceived += (s, e) => OnMessage(e.WebMessageAsJson);
                 core.ProcessFailed += (s, e) =>
                 {
@@ -58,13 +58,30 @@ namespace CrimsonEye
                     else BeginInvoke((Action)(() => { try { wv.Reload(); } catch (Exception) { } }));
                 };
                 core.NavigationCompleted += (s, e) => { Ready = true; var h = PageLoaded; if (h != null) h(); };
-                core.Navigate(Paths.IndexUrl);
+                core.Navigate(settingsMode ? Paths.IndexUrl : new Uri(System.IO.Path.Combine(Paths.Web, "wallpapers", Store.Active, "index.html")).AbsoluteUri);
             }
             catch (Exception ex)
             {
                 Log.Write("web start: " + ex);
                 Program.WebViewFailed(ex);
             }
+        }
+
+        public async System.Threading.Tasks.Task<string[][]> Actions()
+        {
+            // Wallpaper textures can finish decoding after NavigationCompleted.
+            for (int attempt = 0; attempt < 12 && !IsDisposed; ++attempt)
+            {
+                try
+                {
+                    var json = await wv.CoreWebView2.ExecuteScriptAsync("window.Glyphwall ? Glyphwall.actions() : null");
+                    var list = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string[][]>(json);
+                    if (list != null) return list;
+                }
+                catch (Exception ex) { Log.Write("wallpaper actions: " + ex.Message); }
+                await System.Threading.Tasks.Task.Delay(250);
+            }
+            return new string[0][];
         }
 
         protected virtual void OnMessage(string json) { }
@@ -128,18 +145,18 @@ namespace CrimsonEye
         }
     }
 
-    /// The settings panel is the page itself in preview mode, exactly as on macOS.
+    /// The library embeds the selected preview and owns its settings.
     sealed class SettingsForm : WebFormBase
     {
         readonly App app;
         public SettingsForm(CoreWebView2Environment env, App app)
             : base(env, new Dictionary<string, object>
             {
-                { "config", Store.Diff }, { "preview", true }, { "noAudio", true }, { "audio", false }, { "platform", "windows" },
+                { "app", true }, { "configs", Store.Configs }, { "active", Store.Active }, { "platform", "windows" },
             }, true)
         {
             this.app = app;
-            Text = "Crimson Eye — Settings";
+            Text = "Glyphwall";
             ClientSize = new Size(1200, 740);
             MinimumSize = new Size(860, 560);
             StartPosition = FormStartPosition.CenterScreen;

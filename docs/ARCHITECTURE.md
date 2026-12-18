@@ -1,9 +1,25 @@
-# How Crimson Eye is put together
+# How Glyphwall is put together
+
+Glyphwall is a library page, a catalogue, a shared engine and one folder per wallpaper:
+
+| Part | What it does |
+| --- | --- |
+| `web/index.html` | the library: cards, a live preview, and the settings panel of the wallpaper you picked |
+| `web/catalog.js` | the list of wallpapers the library and the macOS app read (the Windows app lists the folders) |
+| `web/lib/glyphwall.js` | the shared engine: the character renderer, input and gestures, sound, settings, the host interface |
+| `web/wallpapers/<id>/` | one wallpaper: `index.html` (its scene, physics and sounds), `schema.js` (its settings), `thumb.jpg` |
+
+Every wallpaper answers to the same interface on `window.Glyphwall`, which is what the apps call: `pointer`, `input`,
+`action`, `actions`, `set`, `get`, `pause`, `mute` and `state`. The rest of this page was written for Crimson Eye, the
+first wallpaper, which carries its own renderer in its one page. The host interface it describes is the same one;
+read `Glyphwall` for `CrimsonEye`, and `web/wallpapers/crimson-eye/` for the page's own files.
+
+## Crimson Eye, and what a host does
 
 ```
-          ┌───────────────────────────── web/index.html ─────────────────────────────┐
+          ┌───────────────────────────── the wallpaper page ─────────────────────────┐
           │  WebGL2 renderer  ·  effects  ·  Web Audio synth  ·  settings panel       │
-          │  settings, presets, defaults come from web/schema.js                       │
+          │  settings, presets, defaults come from its schema.js                       │
           └───────▲───────────────────────────────▲──────────────────────────────────┘
                   │ window.CrimsonEye (JS API)    │ window.__CE_HOST (injected before the page runs)
         ┌─────────┴──────────┐        ┌───────────┴───────────┐        ┌──────────────────────┐
@@ -17,7 +33,7 @@ The wallpaper is **one HTML file with no dependencies**. A host is a small nativ
 things a web page cannot: sit behind the desktop icons, see the mouse while it is behind them, and remember the
 settings.
 
-## The renderer (web/index.html)
+## The eye's renderer (web/wallpapers/crimson-eye/index.html)
 
 A two-pass WebGL2 ASCII renderer. Pass A samples the scene once per character cell (eye, background, the other
 dimension's tunnel); pass B stamps a glyph from an atlas for each cell. Keep `scene()` and `tunnel()` in the
@@ -28,7 +44,7 @@ Sound is entirely synthesised with the Web Audio API (no audio files).
 
 ## What a host has to do
 
-1. Create a borderless window per monitor, **behind the desktop icons**, and load `web/index.html` in a web view.
+1. Create a borderless window per monitor, **behind the desktop icons**, and load the active wallpaper's `index.html` in a web view.
 2. Before the page's scripts run, define `window.__CE_HOST`:
 
    | Field | Meaning |
@@ -53,7 +69,7 @@ Sound is entirely synthesised with the Web Audio API (no audio files).
 
    ```js
    CrimsonEye.action('next' | 'prev' | 'random' | 'seal' | 'eyes' | 'dimension' | 'ultimate')
-   CrimsonEye.set({ eyes: 3, sound: false })      // any keys from web/schema.js
+   CrimsonEye.set({ eyes: 3, sound: false })      // any keys from the wallpaper's schema.js
    CrimsonEye.pause(true | false)                 // stops drawing; call it when the monitor is covered or asleep
    CrimsonEye.openPanel()  /  CrimsonEye.get()  /  CrimsonEye.state()
    ```
@@ -70,14 +86,14 @@ Sound is entirely synthesised with the Web Audio API (no audio files).
    `webkit.messageHandlers.ce.postMessage` to `chrome.webview.postMessage`.
 
 Lively and Wallpaper Engine do not use any of this: they call `livelyPropertyListener` /
-`wallpaperPropertyListener`, which the page also implements, with the property list generated from `web/schema.js`
+`wallpaperPropertyListener`, which the page also implements, with the property list generated from its `schema.js`
 by `tools/build-windows.mjs`.
 
 ## Adding a setting
 
-Add it to `web/schema.js` (key, label, type, default). The panel, the Lively properties, the Wallpaper Engine
+Add it to the wallpaper's `schema.js` (key, label, type, default). The panel, the Lively properties, the Wallpaper Engine
 `project.json` and the saved-settings diff all come from that one table; then read `cfg.yourKey` in
-`web/index.html`.
+its `index.html`.
 
 ## The Windows host in a nutshell
 
@@ -88,5 +104,5 @@ Add it to `web/schema.js` (key, label, type, default). The panel, the Lively pro
   landed on the desktop, pause on lock, sleep, full-screen apps and covered monitors, run-at-startup, and
   restart-on-Explorer-crash.
 - `WebForms.cs`: one WebView2 window per monitor plus the Settings window.
-- `Store.cs`: `%APPDATA%\CrimsonEye\config.json` and `%LOCALAPPDATA%\CrimsonEye\log.txt`.
+- `Store.cs`: one settings file per wallpaper in `%APPDATA%\Glyphwall`, and `%LOCALAPPDATA%\Glyphwall\log.txt`.
 - `windows/installer/`: a per-user installer that carries the app as an embedded zip and doubles as the uninstaller.

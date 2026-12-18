@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memento Mori · Glyphwall</title>
+</head>
+<body>
+<script src="../../lib/glyphwall.js"></script>
+<script src="../../lib/print.js"></script>
+<script src="schema.js"></script>
+<script src="image.js"></script>
+<script>
+(() => {
+'use strict';
+// ─────────────────────────────────────────────────────────────────────────────
+//  Memento Mori: Van Gogh's skull with a burning cigarette (1886, public domain), printed in square dots.
+//  The ember glows; smoke curls off it; now and then it draws on the cigarette and breathes smoke out of
+//  its teeth and its nose. Click and it takes a deep drag. Right-click and it breathes out a long cloud that hangs round it. Middle-click and the painting catches from the ember and burns through to the
+//  other side, where the skull is charcoal and its cracks glow. Hold: the last cigarette.
+//  Units: the screen is 2 units tall; the picture's own (u, v) run 0..1 across and down it.
+// ─────────────────────────────────────────────────────────────────────────────
+const S = window.GW_SCHEMA, PIC = window.GW_IMAGE;
+const { clamp, smooth } = GW;
+const AI = PIC.w / PIC.h;
+const TIP = [0.79, 0.605], TEETH = [0.585, 0.525], NOSE = [0.6, 0.462];
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+const GLSL = `
+${GWPrint.GLSL}
+uniform float uT;
+uniform vec2 uPar;
+uniform vec4 uTip;                                 // the ember: where (u, v), how bright, how much smoke
+uniform vec4 uPuff[3];                             // breathed-out clouds: where (u, v), age, how much
+uniform vec4 uCloud;                               // a long exhale hanging round it: where (u, v), how wide, how much
+uniform vec4 uEyes;                                // its eyes: how lit, where they look (x, y), how big
+uniform vec4 uBurn;                                // the burn: how far it has spread, on, which side is behind it, which side is showing
+uniform vec4 uFill;                                // the last cigarette: smoke everywhere, blown away (offset), 0, 0
+uniform float uEmberL, uWhite;
+uniform vec3 uEmberC, uEyeC, uSmokeC;
+const vec2 EYE_A = vec2(0.527, 0.372), SKC = vec2(0.44, 0.53);
+
+float depthAt(vec2 uv) {                           // the skull stands out of the dark, the cigarette nearest
+  vec2 s = (uv - vec2(0.44, 0.5)) / vec2(0.34, 0.37);
+  float r = dot(s, s);
+  float d = (0.45 + 0.4 * sqrt(max(0.0, 1.0 - r))) * (1.0 - smoothstep(0.9, 1.05, r));
+  vec2 a = vec2(0.64, 0.535), b = vec2(0.79, 0.605), pa = uv - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  d = max(d, 0.95 * (1.0 - smoothstep(0.008, 0.016, length((pa - ba * h) * vec2(uAI, 1.0)))));
+  return d;
+}
+float smokeStrands(vec2 uv) {                      // threads off the ember, curling up and breaking
+  float fx = (uv.x - uTip.x) * uAI, h = uTip.y - uv.y + 0.004;
+  if (uTip.w <= 0.0 || h < 0.0 || h > 0.55 || fx < -0.2 || fx > 0.4) return 0.0;
+  float v = 0.0;
+  for (int k = 0; k < 3; k++) {
+    float fk = float(k);
+    float sx = (0.008 * sin(h * 34.0 - uT * (1.4 + 0.3 * fk) + fk * 2.1) + 0.016 * sin(h * 12.0 - uT * 0.6 + fk)) * smoothstep(0.0, 0.06, h) * (1.0 + 4.0 * h)
+             + 0.12 * h + 0.35 * h * h;
+    float w = 0.0026 + 0.05 * h * h + 0.007 * h;
+    v += exp(-pow((fx - sx) / w, 2.0)) * (0.75 - 0.15 * fk);
+  }
+  float tb = fbm(vec2(fx * 50.0, h * 24.0 - uT * 0.7));
+  return v * (1.0 - smoothstep(0.15, 0.55, h)) * mix(1.0, 0.3 + 1.3 * tb, smoothstep(0.04, 0.2, h)) * uTip.w;
+}
+// Smoke as it really moves: noise warped by noise, rising and curling, thin wisps at the edges.
+float smokeField(vec2 uv, vec2 c, float R, float seed) {
+  vec2 q = (uv - c) * vec2(uAI, 1.0);
+  float env = exp(-dot(q, q) / (R * R));
+  if (env < 0.01) return 0.0;
+  vec2 p = uv * vec2(uAI, 1.0) * 6.0 + seed;
+  vec2 w = vec2(fbm(p * 0.8 + vec2(0.0, uT * 0.12)), fbm(p * 0.8 + vec2(5.2, -uT * 0.1)));
+  float d = fbm(p + w * 2.0 + vec2(0.0, uT * 0.22));
+  float wisp = smoothstep(0.4, 0.72, d) + 0.4 * smoothstep(0.55, 0.85, fbm(p * 2.4 + w * 3.0 + vec2(0.0, uT * 0.3)));
+  return env * wisp;
+}
+float puff(vec2 uv, vec4 P) {                      // a breath of smoke, swelling and drifting up and away
+  if (P.w <= 0.0) return 0.0;
+  vec2 c = P.xy + vec2(0.05, -0.07) * (1.0 - exp(-P.z * 0.9)) + vec2(0.015, -0.03) * P.z;
+  float R = 0.03 + 0.08 * sqrt(P.z);
+  return smokeField(uv, c, R, P.x * 31.0) * P.w * 0.9 * exp(-P.z / 2.6);
+}
+vec3 eyes(vec2 uv, out float k) {
+  k = 0.0;
+  if (uEyes.x <= 0.001) return vec3(0.0);
+  vec3 c = vec3(0.0);
+  {
+    vec2 e = EYE_A + uEyes.yz * vec2(0.012, 0.008);                  // only the near eye: the far one is behind the bridge of the nose
+    float r = length((uv - e) * vec2(uAI, 1.0)), R = 0.0075 * uEyes.w;
+    float core = 1.0 - smoothstep(R * 0.15, R, r);
+    c += uEyeC * uEyes.x * (core * core * 2.4 + 0.55 * exp(-r * r / (R * R * 14.0)) + 0.2 * exp(-r * r / (R * R * 60.0)));
+    k = max(k, core * uEyes.x);
+  }
+  return c;
+}
+vec3 side(vec2 uv, vec3 base, float which, out float hot) { // 0: the painting; 1: the other side, charcoal and glowing cracks
+  hot = 0.0;
+  if (which < 0.5) return base;
+  float l = dot(base, vec3(0.299, 0.587, 0.114));
+  vec2 e = vec2(0.0018, 0.0018 * uAI);
+  float bl = (dot(img(uv + vec2(e.x, 0.0)), vec3(0.333)) + dot(img(uv - vec2(e.x, 0.0)), vec3(0.333)) + dot(img(uv + vec2(0.0, e.y)), vec3(0.333)) + dot(img(uv - vec2(0.0, e.y)), vec3(0.333))) * 0.25;
+  float bone = smoothstep(0.25, 0.5, l);
+  float crack = smoothstep(0.01, 0.07, bl - l) * bone;           // the dark grooves between the strokes
+  float pulse = 0.75 + 0.25 * sin(uT * 2.3 + uv.x * 13.0 + uv.y * 7.0);
+  hot = crack * pulse;
+  vec3 coal = vec3(0.2, 0.12, 0.11) * (0.25 + 1.3 * l) * bone;
+  return coal + uEmberC * hot * 1.7 + vec3(1.0, 0.9, 0.6) * hot * hot * 0.6;
+}
+void prep(vec2 p0, vec2 cu) { printReset(); }
+vec3 world(vec2 p) {
+  vec2 uv = uvOf(p);
+  float d0 = depthAt(uv);
+  vec2 uv1 = uv + (d0 - 0.3) * uPar;
+  uv1 = uv + (depthAt(uv1) - 0.3) * uPar;
+  vec3 base = img(uv1);
+  // which side shows here: the burn spreads from the ember, the other side behind it
+  float which = uBurn.w, hot = 0.0, edge = 0.0;
+  if (uBurn.y > 0.0) {
+    float dist = length((uv1 - uTip.xy) * vec2(uAI, 1.0)) + 0.14 * (fbm(uv1 * 6.0) - 0.5) + 0.05 * (fbm(uv1 * 22.0 + uT * 0.5) - 0.5);
+    float x = dist - uBurn.x;
+    edge = (1.0 - smoothstep(0.0, 0.009, abs(x + 0.004))) * (0.55 + 0.45 * fbm(uv1 * 40.0 + uT * 2.0));
+    float charK = (1.0 - smoothstep(-0.05, -0.008, x)) * smoothstep(-0.12, -0.05, x);   // just behind the edge, scorched
+    if (x < 0.0) which = uBurn.z;
+    hot = charK * 0.0;
+    edge += charK * 0.25 * step(0.6, fbm(uv1 * 30.0 - uT));
+  }
+  vec3 col = side(uv1, base, which, hot);
+  // the ember's light on the teeth and the jaw
+  vec2 dt = (uv1 - uTip.xy) * vec2(uAI, 1.0);
+  col += base * uEmberC * uEmberL * uTip.z * 0.55 / (1.0 + dot(dt, dt) / 0.006) * (1.0 - which);
+  // the burning edge: glowing, then black
+  col = mix(col, uEmberC * 1.3 + vec3(0.35, 0.25, 0.05) * edge, clamp(edge, 0.0, 1.0));
+  // the ember itself
+  float er = length((dt - vec2(0.0015, 0.0)) / vec2(1.0, 0.8));
+  float em = (1.0 - smoothstep(0.0025, 0.0062, er)) * (0.55 + 0.45 * uTip.z) * (0.85 + 0.15 * sin(uT * 17.0 + er * 900.0));
+  float hotC = (1.0 - smoothstep(0.0, 0.0028, er)) * clamp(uTip.z, 0.0, 1.5);
+  col = mix(col, mix(uEmberC, vec3(1.0, 0.92, 0.72), clamp(hotC, 0.0, 1.0)), clamp(em, 0.0, 1.0));
+  col += uEmberC * uTip.z * 0.25 * exp(-er * er / 0.0003);            // its glow on the air
+  gKeep += (em + edge + hot * 0.8) * 0.25; gKeepC += (uEmberC * (1.0 + 0.4 * edge) + vec3(0.2) * hot) * (em + edge + hot * 0.8) * 0.25;
+  // its eyes
+  float ek;
+  vec3 ec = eyes(uv1, ek);
+  col += ec;
+  gKeep += ek * 0.25; gKeepC += mix(uEyeC, vec3(1.0, 0.85, 0.8), 0.3) * ek * 0.25;
+  // smoke: the threads, the breaths, the long exhale hanging round it, and in the end everything
+  float sm = smokeStrands(uv);
+  for (int i = 0; i < 3; i++) sm += puff(uv, uPuff[i]);
+  if (uCloud.w > 0.0) sm += smokeField(uv, uCloud.xy, uCloud.z, 7.0) * uCloud.w * 1.15;
+  if (uFill.x > 0.0) {
+    vec2 f = uv * vec2(uAI * 3.0, 3.0) + vec2(uFill.y * 6.0 - uT * 0.05, uT * 0.18);
+    sm += uFill.x * smoothstep(0.3, 0.9, fbm(f) * 0.7 + fbm(f * 2.3 + 5.0) * 0.4) * 0.9;
+  }
+  col = mix(col, uSmokeC * (0.26 + 0.4 * clamp(sm, 0.0, 1.0)) + uEmberC * uTip.z * 0.04, clamp(sm * 0.8, 0.0, 0.78));
+  col += ec * 0.6 * clamp(sm, 0.0, 1.0);               // the eyes burn through the smoke
+  return mix(col, vec3(1.0), uWhite);
+}
+vec3 post(vec3 col, vec2 p0) { return printInk(col, p0); }
+`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Sound: a low hum; the ember crackling as it draws; breath; glass for the eyes and the faces.
+// ─────────────────────────────────────────────────────────────────────────────
+const M = GW.mtof;
+const Snd = GW.soundKit({
+  reverb: [4.5, 2.3],
+  bed() {
+    const c = this.ctx, out = c.createGain(); out.gain.value = 0;
+    this.send(out, 0.8, 0.5);
+    const nodes = [];
+    for (const [f, g] of [[36.7, 0.042], [55, 0.022], [73.4, 0.01], [110, 0.004]]) {
+      const o = c.createOscillator(); o.frequency.value = f;
+      const gg = c.createGain(); gg.gain.value = g;
+      const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = 0.03 + 0.04 * Math.random(); lg.gain.value = g * 0.6;
+      lfo.connect(lg); lg.connect(gg.gain); o.connect(gg); gg.connect(out); o.start(); lfo.start(); nodes.push(o, lfo);
+    }
+    out.gain.setTargetAtTime(1, c.currentTime, 2.5);
+    this.bedNodes = { out, nodes };
+  },
+  unbed() {
+    const b = this.bedNodes; if (!b) return;
+    b.out.gain.setTargetAtTime(0, this.ctx.currentTime, 0.6);
+    setTimeout(() => b.nodes.forEach(o => { try { o.stop(); } catch (e) { /* stopped */ } }), 3500);
+    this.bedNodes = null;
+  },
+  crackle(b, t0, dur, n, amp) { for (let i = 0; i < n; i++) this.burst(b, t0 + Math.random() * dur, { g: amp * rnd(0.5, 1.6), a: 0, tau: rnd(0.0005, 0.002), lp: 9000, hp: 1800, pan: 0.45 }); },
+  breath(b, t0, dur, g, inward) {                  // air through teeth: in is thin and high, out is soft and low
+    this.burst(b, t0, inward ? { g, a: dur * 0.5, tau: dur * 0.35, d: dur * 1.6, lp: 2600, hp: 700, pan: 0.2 } : { g, a: 0.12, tau: dur * 0.45, d: dur * 2, lp: 1100, lp2: 500, hp: 140, pan: 0.25 });
+  },
+  drag(deep) {                                       // the paper and tobacco crackling as it draws, then the breath out
+    if (!this.ok()) return;
+    const T = deep ? 1.0 : 0.6, b = this.pcm(T + 3);
+    this.breath(b, 0.0, T, deep ? 0.03 : 0.018, true);
+    this.crackle(b, 0.05, T, deep ? 90 : 45, 0.05);
+    this.breath(b, T + 0.08, deep ? 1.4 : 0.9, deep ? 0.11 : 0.07, false);
+    this.play(b, 0, 1, 0.35);
+  },
+  exhale() {                                         // a long draw, then a long slow breath out
+    if (!this.ok()) return;
+    const b = this.pcm(EXH.draw + 5);
+    this.breath(b, 0.0, EXH.draw, 0.032, true);
+    this.crackle(b, 0.05, EXH.draw, 110, 0.05);
+    this.breath(b, EXH.draw + 0.1, 2.6, 0.14, false);
+    this.play(b, 0, 1, 0.4);
+  },
+  eyes() {
+    if (!this.ok()) return;
+    this.glass(M(45), this.T(0.05), 3.8, 0.035, -0.2, 0.6, false);
+    this.glass(M(46), this.T(0.15), 3.6, 0.026, 0.2, 0.7, false);
+    this.glass(M(81), this.T(0.4), 3.0, 0.008, 0.0, 1.2, false);
+  },
+  burn(inward) {                                     // it catches: a low roar under a crackle, a chord drawn in backwards
+    if (!this.ok()) return;
+    const b = this.pcm(4.5);
+    this.mode(b, 0.05, 41, 0.28, 1.6, 0, 0.3, 0.2);
+    this.crackle(b, 0.0, 3.2, 220, 0.035);
+    this.burst(b, 0.0, { g: 0.05, a: 0.6, tau: 1.4, lp: 500, lp2: 120 });
+    this.play(b, 0, 1, 0.5);
+    const r = this.pcm(2.6);
+    (inward ? [38, 45, 50, 53, 56] : [50, 57, 62, 65, 69]).forEach((m, i) => this.bell(r, 0.05 + i * 0.03, M(m), 0.03, 1.3, (i / 4 - 0.5)));
+    this.play(this.reverse(r), 0.2, 1, 0.6);
+  },
+  last(T) {                                          // the last cigarette: the heart racing in the smoke, then the wind
+    if (!this.ok()) return;
+    this.duck(24, 0.2, T + 2.5, 3, 0.8);
+    const b = this.pcm(T + 3.5);
+    let ht = 0.4, hg = 0.95;
+    while (ht < T - 0.2) { this.mode(b, ht, 50, 0.3, 0.14, 0, 0.4, 0.03); this.mode(b, ht + hg * 0.3, 46, 0.21, 0.16, 0, 0.4, 0.03); ht += hg; hg = Math.max(0.32, hg * 0.86); }
+    this.crackle(b, 0.0, T, 140, 0.03);
+    this.burst(b, T, { g: 0.12, a: 0.05, tau: 0.9, lp: 1400, lp2: 180, pan: -0.4 });       // the wind takes it all
+    this.mode(b, T, 38, 0.4, 1.4, 0, 0.5, 0.08);
+    this.drive(b, 1.3, 0.4);
+    this.play(b, 0, 1, 0.5);
+    this.swell([33, 45, 52, 56], T, 0.024, 0);
+    [57, 64, 69, 72, 76].forEach((m, i) => this.glass(M(m), this.T(T + 0.15 + i * 0.05), 4.5, 0.012, (i / 4 - 0.5), 0.05, false));
+  },
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  State and behaviour
+// ─────────────────────────────────────────────────────────────────────────────
+let C = null, st = null, tex = null, VIEW = [0.48, 0.43, 0.49, 0.23];
+const E = { t: 0, par: [0, 0], glow: 0.35, draw: null, nextDrag: 6, puffs: [], exhale: null, eyes: 0, look: [0, 0], watch: null,
+  side: 0, burn: null, burnR: 0, ult: null, fill: 0, blow: 0, white: 0, col: null };
+const PUFF = new Float32Array(12);
+const EXH = { draw: 0.9, T: 9 };
+function themeCols() {
+  const P = GW.palette(), h = GW.hex, o = {};
+  for (const k of S.SCHEMA.find(g => g.group === 'Colours').items) if (k.t === 'color') o[k.k] = h(P[k.k]);
+  return o;
+}
+function draw(deep) {                                // inhale: the ember flares; then the breath out of the teeth and the nose
+  if (E.draw) return;
+  E.draw = { t0: st.time, T: deep ? 1.0 : 0.6, deep };
+  Snd.drag(deep);
+}
+function exhale(k) {
+  const t = st.time;
+  E.puffs.push({ x: TEETH[0], y: TEETH[1], t0: t, k: 0.9 * k }, { x: NOSE[0], y: NOSE[1], t0: t + 0.12, k: 0.7 * k });
+  if (k > 1.1) E.puffs.push({ x: TEETH[0] + 0.03, y: TEETH[1] + 0.01, t0: t + 0.25, k: 0.8 * k });
+  E.puffs = E.puffs.slice(-3);
+}
+function exhale() {                                 // right-click: a long draw, then the smoke rolls out and hangs round it
+  if (E.ult || E.exhale) return;
+  E.exhale = { t0: st.time };
+  Snd.exhale();
+}
+function watch() { E.watch = { t0: st.time }; Snd.eyes(); }
+function burn() {                                    // through to the other side, burning out from the ember
+  if (E.burn || E.ult) return;
+  E.burn = { t0: st.time, to: 1 - E.side };
+  Snd.burn(E.burn.to === 1);
+}
+const UL = { build: 4.2, blow: 1.6 };
+function ultimate() {
+  if (E.ult) return;
+  E.ult = { t0: st.time };
+  Snd.last(UL.build);
+}
+function step(dt) {
+  const t = st.time;
+  if (C.drags > 0 && t > E.nextDrag && !E.ult) { draw(false); E.nextDrag = t + C.drags * rnd(0.8, 1.25); }
+  let glowT = 0.35 + 0.05 * Math.sin(t * 2.7) * Math.sin(t * 1.3);
+  if (E.draw) {
+    const a = t - E.draw.t0;
+    glowT = (E.draw.deep ? 2.2 : 1.5) * smooth(0, E.draw.T * 0.6, a);
+    if (a > E.draw.T && !E.draw.out) { E.draw.out = true; exhale(E.draw.deep ? 1.4 : 0.8); }
+    if (a > E.draw.T + 0.3) E.draw = null;
+  }
+  let eyeT = 0, size = 1;
+  if (E.watch) { const a = t - E.watch.t0; eyeT = smooth(0.1, 0.5, a) * (1 - smooth(3.6, 4.4, a)); size = 1.25; if (a > 4.5) E.watch = null; }
+  if (E.exhale) {
+    const a = t - E.exhale.t0;
+    if (a < EXH.draw) glowT = 2.0 * smooth(0, EXH.draw * 0.7, a);
+    if (a > EXH.draw + EXH.T) E.exhale = null;
+  }
+  if (E.burn) {
+    const a = t - E.burn.t0;
+    E.burnR = 0.35 * a * a + 0.25 * a;
+    if (E.burnR > 2.2) { E.side = E.burn.to; E.burn = null; }
+  }
+  E.white = 0;
+  if (E.ult) {
+    const a = t - E.ult.t0;
+    if (a < UL.build) {
+      const k = a / UL.build;
+      glowT = 1.2 + 2 * k; E.fill = smooth(0, UL.build * 0.85, a); eyeT = Math.max(eyeT, smooth(1.2, 3, a)); size = 1.4;
+      E.blow = 0;
+    } else if (a < UL.build + UL.blow) {
+      const b = a - UL.build;
+      E.white = b < 0.12 ? 1 - b / 0.12 : 0;
+      E.blow = b * b * 1.6;
+      E.fill = 1 - smooth(0.3, UL.blow, b);
+      glowT = 0.4; eyeT = Math.max(eyeT, 1 - smooth(0.4, UL.blow, b));
+    } else { E.ult = null; E.fill = 0; E.blow = 0; E.puffs = []; }
+  }
+  E.glow += (glowT - E.glow) * Math.min(1, dt * 6);
+  E.eyes += (eyeT - E.eyes) * Math.min(1, dt * 3.5);
+  E.eyeSize = (E.eyeSize || 1) + (size - (E.eyeSize || 1)) * Math.min(1, dt * 3);
+  const lt = st.cursorOn ? [clamp(st.cursor[0] * 0.6, -1, 1), clamp(st.cursor[1] * 0.8, -1, 1)] : [0.3 * Math.sin(E.t * 0.2), 0];
+  E.look[0] += (lt[0] - E.look[0]) * Math.min(1, dt * 5); E.look[1] += (lt[1] - E.look[1]) * Math.min(1, dt * 5);
+  E.puffs = E.puffs.filter(p => t - p.t0 < 8);
+}
+
+function start(IMG) {
+GW.start({
+  id: 'memento-mori', name: 'Memento Mori', schema: S, accent: '#ff2d6f',
+  glsl: GLSL,
+  soundKeys: ['ambience', 'sfx'],
+  help: 'Click: it takes a deep drag &middot; Right-click: a long exhale &middot; Double-click: its eyes open &middot; Middle-click: burn through to the other side &middot; Scroll: short drags &middot; Hold: the last cigarette<br>Keys: Space drag &middot; X exhale &middot; E eyes &middot; B burn &middot; M the last cigarette &middot; H HUD',
+  init(gl) {
+    C = GW.cfg; st = GW.st;
+    E.col = themeCols();
+    tex = GWPrint.texture(gl, IMG);
+  },
+  resize() { VIEW = GWPrint.view(GW.view.aspect, AI, 0.48, 0.43, 0.25); },
+  busy() { return !!(E.draw || E.burn || E.ult || E.watch || E.exhale) || E.puffs.length > 0; },
+  update(dt) {
+    E.t += dt;
+    const cur = st.cursorOn ? st.cursor : [0.25 * Math.sin(E.t * 0.07), 0.1 * Math.sin(E.t * 0.05)];
+    const asp = GW.view.aspect, k = Math.min(1, dt * 2.5);
+    E.par[0] += (-cur[0] / asp * 0.014 * C.depth - E.par[0]) * k;
+    E.par[1] += (cur[1] * 0.01 * C.depth - E.par[1]) * k;
+    step(dt);
+    const tc = themeCols(), kk = Math.min(1, dt * 2.5);
+    for (const n in tc) for (let i = 0; i < 3; i++) E.col[n][i] += (tc[n][i] - E.col[n][i]) * kk;
+  },
+  uniforms(gl, u) {
+    const c = E.col, t = st.time;
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tex); gl.bindSampler(3, null);
+    gl.uniform1i(u.uImg, 3);
+    gl.uniform4fv(u.uView, VIEW); gl.uniform1f(u.uAsp, GW.view.aspect); gl.uniform1f(u.uAI, AI);
+    GWPrint.inks(gl, u, [c.inkDeep, c.inkMid, c.inkLight, c.inkCold]);
+    gl.uniform4f(u.uTone, 0.16, 0.98, 1.3 * C.contrast, 0.55); gl.uniform1f(u.uSpeck, 1);
+    gl.uniform1f(u.uT, E.t); gl.uniform2fv(u.uPar, E.par);
+    gl.uniform4f(u.uTip, TIP[0], TIP[1], E.glow, C.smoke * (E.side ? 0.6 : 1));
+    PUFF.fill(0); E.puffs.forEach((p, i) => { if (t >= p.t0) PUFF.set([p.x, p.y, t - p.t0, p.k * C.smoke], i * 4); });
+    gl.uniform4fv(u.uPuff, PUFF);
+    const xa = E.exhale ? t - E.exhale.t0 - EXH.draw : -1, xe = 1 - Math.exp(-Math.max(xa, 0) * 0.35);
+    gl.uniform4f(u.uCloud, TEETH[0] + 0.02 - 0.1 * xe + 0.01 * Math.sin(t * 0.4), TEETH[1] - 0.02 - 0.17 * xe, 0.05 + 0.3 * (1 - Math.exp(-Math.max(xa, 0) * 0.5)),
+      xa > 0 ? smooth(0, 0.7, xa) * (1 - smooth(EXH.T * 0.55, EXH.T, xa)) * C.smoke : 0);
+    gl.uniform4f(u.uEyes, E.eyes, E.look[0], -E.look[1], E.eyeSize || 1);
+    gl.uniform4f(u.uBurn, E.burn ? E.burnR : 0, E.burn ? 1 : 0, E.burn ? E.burn.to : 0, E.side);
+    gl.uniform4f(u.uFill, E.fill * C.smoke, E.blow, 0, 0);
+    gl.uniform1f(u.uEmberL, C.emberLight); gl.uniform1f(u.uWhite, E.white);
+    gl.uniform3fv(u.uEmberC, c.emberColor); gl.uniform3fv(u.uEyeC, c.eyeColor); gl.uniform3fv(u.uSmokeC, c.smokeColor);
+  },
+  gesture(name) {
+    const act = what => { if (what === 'drag') draw(true); else if (what === 'exhale') exhale(); else if (what === 'eyes') watch(); else if (what === 'burn') burn(); };
+    if (name === 'click') act(C.click);
+    else if (name === 'right') act(C.rightclick);
+    else if (name === 'dbl') act(C.dblclick);
+    else if (name === 'middle') act(C.middleclick);
+    else if (name === 'wheel') { if (C.wheel === 'puff') draw(false); }
+    else if (name === 'ultimate') ultimate();
+  },
+  actions: { drag: () => draw(true), exhale, eyes: watch, burn, theme: () => { const keys = Object.keys(S.THEMES), i = keys.indexOf(C.theme); GW.set({ theme: keys[(i + 1) % keys.length] }); }, ultimate },
+  key(k) { const f = { ' ': () => draw(true), x: exhale, X: exhale, e: watch, E: watch, b: burn, B: burn, m: ultimate, M: ultimate }[k]; if (f) f(); },
+  hud() { return 'MEMENTO MORI\n' + (E.side ? 'THE OTHER SIDE' : 'VAN GOGH, 1886'); },
+  state() { return { glow: +E.glow.toFixed(2), puffs: E.puffs.length, exhale: !!E.exhale, side: E.side, burning: !!E.burn, ult: !!E.ult }; },
+  sound: Snd,
+});
+}
+GWPrint.load(PIC, start);
+if (GW.qp.has('debug')) window.__mm = { E, Snd, draw, exhale, watch, burn, ultimate };
+})();
+</script>
+</body>
+</html>

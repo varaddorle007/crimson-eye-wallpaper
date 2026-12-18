@@ -10,8 +10,8 @@ bash windows/build.sh
 node tools/build-windows.mjs
 
 rm -rf "$OUT"; mkdir -p "$OUT"
-cp dist/CrimsonEye-macOS.dmg dist/CrimsonEye-macOS.zip "$OUT/"
-cp dist/CrimsonEye-Setup.exe dist/CrimsonEye-Windows-portable.zip "$OUT/"
+cp dist/Glyphwall-macOS.dmg dist/Glyphwall-macOS.zip "$OUT/"
+cp dist/Glyphwall-Setup.exe dist/Glyphwall-Windows-portable.zip "$OUT/"
 cp dist/CrimsonEye-Lively.zip "$OUT/"
 (cd dist && rm -f "../$OUT/CrimsonEye-WallpaperEngine.zip" && zip -qr -X "../$OUT/CrimsonEye-WallpaperEngine.zip" CrimsonEye-WallpaperEngine)
 (cd "$OUT" && shasum -a 256 * | sed 's/  / */' > SHA256SUMS.txt && cat SHA256SUMS.txt)

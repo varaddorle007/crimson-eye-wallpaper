@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds dist/Crimson Eye.app (universal: Apple silicon + Intel), a zip of it, and a drag-to-install disk image.
+# Builds dist/Glyphwall.app (universal: Apple silicon + Intel), a zip of it, and a drag-to-install disk image.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd .. && pwd)"
 OUT="$ROOT/dist"
-APP="$OUT/Crimson Eye.app"
+APP="$OUT/Glyphwall.app"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -15,15 +15,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 echo "› compiling (arm64 + x86_64)"
 for arch in arm64 x86_64; do
   swiftc -O -whole-module-optimization -target "$arch-apple-macos13.0" \
-    -framework Cocoa -framework WebKit -framework ServiceManagement \
-    main.swift -o "$TMP/CrimsonEye-$arch"
+    -framework Cocoa -framework WebKit -framework ServiceManagement -framework JavaScriptCore \
+    main.swift -o "$TMP/Glyphwall-$arch"
 done
-lipo -create "$TMP/CrimsonEye-arm64" "$TMP/CrimsonEye-x86_64" -output "$APP/Contents/MacOS/CrimsonEye"
+lipo -create "$TMP/Glyphwall-arm64" "$TMP/Glyphwall-x86_64" -output "$APP/Contents/MacOS/Glyphwall"
 
 echo "› bundling"
 cp Info.plist "$APP/Contents/Info.plist"
-mkdir -p "$APP/Contents/Resources/web"
-cp "$ROOT/web/index.html" "$ROOT/web/schema.js" "$APP/Contents/Resources/web/"
+# the library page, its catalog, the shared engine and every wallpaper (pages, schemas, thumbnails)
+rsync -a --exclude '.DS_Store' "$ROOT/web/" "$APP/Contents/Resources/web/"
 if [ -f icon/AppIcon.icns ]; then cp icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"; fi
 
 echo "› signing (ad-hoc; use a Developer ID identity for distribution)"
@@ -35,30 +35,34 @@ else
 fi
 
 echo "› zipping"
-rm -f "$OUT/CrimsonEye-macOS.zip"
-ditto -c -k --keepParent "$APP" "$OUT/CrimsonEye-macOS.zip"
+rm -f "$OUT/Glyphwall-macOS.zip"
+ditto -c -k --keepParent "$APP" "$OUT/Glyphwall-macOS.zip"
 
 echo "› disk image"
 STAGE="$TMP/dmg"
 mkdir -p "$STAGE"
-ditto "$APP" "$STAGE/Crimson Eye.app"
+ditto "$APP" "$STAGE/Glyphwall.app"
 ln -s /Applications "$STAGE/Applications"
 cat > "$STAGE/READ ME FIRST.txt" <<'TXT'
-Crimson Eye
+Glyphwall: live wallpapers made of text
 
-1. Drag "Crimson Eye" onto the Applications folder.
-2. Open it from Applications. It has no Dock icon: look for the eye in the menu bar.
+1. Drag "Glyphwall" onto the Applications folder.
+2. Open it from Applications. The library opens: pick a wallpaper, customise it, press "Set as wallpaper".
+   Later, open the library from Launchpad, Spotlight, or the Glyphwall icon in the menu bar.
 
 If macOS says it "can't be opened because it is from an unidentified developer":
-  right-click (or Control-click) Crimson Eye > Open > Open.
+  right-click (or Control-click) Glyphwall > Open > Open.
 You only do this once. (Or: System Settings > Privacy & Security > "Open Anyway".)
 
-To start it at login: eye icon in the menu bar > Open at Login.
-To remove it: menu bar eye > Quit, then drag Crimson Eye from Applications to the Bin.
+Coming from Crimson Eye? It is one of the wallpapers now, with your settings carried over.
+Glyphwall offers to move the old Crimson Eye app to the Bin so the two don't fight over the desktop.
+
+It starts by itself at login. To stop that: menu bar icon > Open at Login.
+To remove it: menu bar icon > Quit Glyphwall, then drag Glyphwall from Applications to the Bin.
 TXT
-rm -f "$OUT/CrimsonEye-macOS.dmg"
-hdiutil create -quiet -volname "Crimson Eye" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 "$OUT/CrimsonEye-macOS.dmg"
+rm -f "$OUT/Glyphwall-macOS.dmg"
+hdiutil create -quiet -volname "Glyphwall" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 "$OUT/Glyphwall-macOS.dmg"
 
 echo "✓ $APP"
-echo "✓ $OUT/CrimsonEye-macOS.zip"
-echo "✓ $OUT/CrimsonEye-macOS.dmg"
+echo "✓ $OUT/Glyphwall-macOS.zip"
+echo "✓ $OUT/Glyphwall-macOS.dmg"

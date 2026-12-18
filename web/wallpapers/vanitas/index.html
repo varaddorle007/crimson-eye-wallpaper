@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vanitas · Glyphwall</title>
+</head>
+<body>
+<script src="../../lib/glyphwall.js"></script>
+<script src="schema.js"></script>
+<script src="painting.js"></script>
+<script>
+(() => {
+'use strict';
+// ─────────────────────────────────────────────────────────────────────────────
+//  Vanitas: Barthel Bruyn's skull, its loose jaw and a candle on a shelf in a dark niche (public domain),
+//  printed in a few inks of square dots. The candle is lit: its flame flickers and leans in the draught of
+//  your cursor, its light moves over the bone, a thread of smoke goes up from it and dust turns in the
+//  light. The skull, the jaw and the candle stand out from the niche and shift as you move.
+//  Units: the screen is 2 units tall, y up, origin at the centre. The painting's own coordinates (u, v)
+//  run 0..1 across and down it.
+// ─────────────────────────────────────────────────────────────────────────────
+const S = window.GW_SCHEMA, PAINT = window.VANITAS_PAINTING;
+const { clamp, smooth } = GW;
+const AI = PAINT.w / PAINT.h;                       // the painting's width over its height
+const WICK = [0.1965, 0.3105];                      // where the wick is (u, v)
+
+const GLSL = `
+uniform sampler2D uPaint;
+uniform vec4 uView;                                // the window onto the painting: centre (u, v), half size (u, v)
+uniform float uAsp, uT, uAI;
+uniform vec2 uPar;                                 // how far the view has moved (depth)
+uniform vec4 uFlame;                               // the wick (u, v), how strong the flame is (0 = out), how far it leans
+uniform float uFlameH, uLightK, uSmokeK, uDustK, uAmb, uContrast;
+uniform vec3 uDeep, uMid, uLightI, uCold, uFlameC, uEyeC;
+uniform vec4 uEyes;                                // its eyes: how lit, where they look (x, y), how big
+uniform float uBurn, uWickE, uPlume;                               // how far the candle has burnt down (0..1)
+uniform vec4 uFlame2;                              // the flame: stretched, thinned, lifted off the wick, the blue bead under it
+uniform vec2 uSmokeCut;                            // the smoke shows only between these heights (it leaves the wick when the flame dies)
+uniform vec4 uAge;                                 // five hundred years: how old the paint is, where the restorer's cleaning has reached (u; < 0 none)
+uniform vec4 uCrumble;                             // the memento mori: on, how long it has been falling, coming back (0..1), 0
+
+float gFlame, gDust, gEye, gBead;
+vec2 uvOf(vec2 p) { return vec2(uView.x + p.x / uAsp * uView.z, uView.y - p.y * uView.w); }
+
+// Depth, by hand: the niche far back, the shelf, the skull bulging out, the jaw, the candle nearest.
+float depthAt(vec2 uv) {
+  float d = smoothstep(0.8, 0.98, uv.x) * 0.45;
+  d = max(d, smoothstep(0.535, 0.6, uv.y) * 0.5);
+  vec2 sk = (uv - vec2(0.476, 0.432)) / vec2(0.168, 0.158);
+  float r = dot(sk, sk);
+  d = max(d, (0.55 + 0.35 * sqrt(max(0.0, 1.0 - r))) * smoothstep(1.0, 0.92, r));
+  vec2 jw = (uv - vec2(0.8, 0.515)) / vec2(0.135, 0.085);
+  d = max(d, 0.6 * smoothstep(1.0, 0.85, dot(jw, jw)));
+  d = max(d, 0.82 * step(abs(uv.x - 0.2), 0.03) * step(0.3, uv.y) * step(uv.y, 0.56));
+  d = max(d, 0.86 * step(abs(uv.x - 0.2), 0.085 - 0.055 * smoothstep(0.62, 0.56, uv.y)) * step(0.535, uv.y));
+  return d;
+}
+// The flame: a drop of light on the wick that flickers and leans.
+float flame(vec2 uv, out float core) {
+  core = 0.0;
+  if (uFlame.z <= 0.03) return 0.0;
+  float fx = (uv.x - uFlame.x) * uAI, fy = uFlame.y - uv.y - uFlame2.z;   // across and up, in painting heights; lifted off the wick
+  float H = uFlameH * (0.8 + 0.25 * min(uFlame.z, 1.2)) * uFlame2.x;
+  if (fy < -0.006 || fy > H * 1.2 || abs(fx) > 0.05) return 0.0;
+  float t = clamp(fy / H, 0.0, 1.0);
+  fx -= uFlame.w * t * t * H * 0.9 + 0.003 * sin(uT * 9.0 + t * 6.0) * t;
+  float w = (0.0105 * sin(3.14159 * pow(max(t, 0.0), 0.55)) * (1.0 + 0.1 * sin(uT * 13.0)) + 0.0015) * uFlame2.y;
+  float body = smoothstep(w, w * 0.55, abs(fx)) * smoothstep(-0.006, 0.002, fy) * smoothstep(H * 1.1, H * 0.85, fy);
+  core = smoothstep(w * 0.55, w * 0.15, abs(fx)) * smoothstep(0.0, 0.006, fy) * smoothstep(H * 0.75, H * 0.35, fy) * smoothstep(0.03, 0.5, uFlame.z);
+  return body * uFlame.z;
+}
+// A thread of smoke off the tip, curling as it goes up and breaking up.
+float smoke(vec2 uv) {
+  float fx = (uv.x - uFlame.x) * uAI, h = uFlame.y - uFlameH * 0.9 - uv.y;
+  if (uSmokeK <= 0.0 || h < uSmokeCut.x || h > min(0.32, uSmokeCut.y) || abs(fx) > 0.16) return 0.0;
+  float v = 0.0;
+  for (int k = 0; k < 2; k++) {
+    float fk = float(k);
+    float sx = (0.007 * sin(h * 38.0 - uT * (1.6 + 0.3 * fk) + fk * 2.0) + 0.012 * sin(h * 14.0 - uT * 0.7 + fk)) * smoothstep(0.0, 0.08, h) * (1.0 + 4.0 * h)
+             + uFlame.w * 0.25 * h + 0.25 * h * h;
+    float w = (0.0018 + 0.05 * h * h + 0.004 * h) * (1.0 + 0.5 * uPlume);
+    v += exp(-pow((fx - sx) / w, 2.0)) * (0.55 - 0.15 * fk);
+  }
+  float tb = fbm(vec2(fx * 60.0, h * 30.0 - uT * 0.8));
+  float cut = smoothstep(uSmokeCut.x, uSmokeCut.x + 0.03, h) * (1.0 - smoothstep(uSmokeCut.y - 0.02, uSmokeCut.y, h)) * exp(-uSmokeCut.x * 6.0);
+  return v * smoothstep(0.32, 0.1, h) * mix(1.0, 0.3 + 1.3 * tb, smoothstep(0.04, 0.15, h)) * uSmokeK * (0.7 + 0.5 * uPlume) * cut;
+}
+void prep(vec2 p0, vec2 cu) { gFlame = 0.0; gDust = 0.0; gEye = 0.0; gBead = 0.0; }
+const vec2 SKC = vec2(0.476, 0.44), JAWC = vec2(0.8, 0.515), JAWTO = vec2(0.488, 0.585);
+float boneAt(vec2 s) { return smoothstep(0.3, 0.42, dot(texture(uPaint, clamp(s, vec2(0.001), vec2(0.999))).rgb, vec3(0.299, 0.587, 0.114))); }
+// Craquelure: the net of fine cracks old paint gets. Distance to the nearest edge between cells.
+float cracks(vec2 uv, float sc, out float cellH) {
+  vec2 g = uv * vec2(uAI, 1.0) * sc, i = floor(g), f = fract(g);
+  float d1 = 8.0, d2 = 8.0; vec2 id1 = i;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec2 o = vec2(float(x), float(y)), c = i + o;
+    vec2 r = o + vec2(hash12(c), hash12(c + 17.3)) * 0.85 + 0.075 - f;
+    float d = dot(r, r);
+    if (d < d1) { d2 = d1; d1 = d; id1 = c; } else if (d < d2) d2 = d;
+  }
+  cellH = hash12(id1);
+  return sqrt(d2) - sqrt(d1);
+}
+const vec2 EYE_L = vec2(0.437, 0.478), EYE_R = vec2(0.577, 0.478);
+vec3 eyes(vec2 uv1, out float k) {                 // two embers deep in the sockets, looking where it looks
+  k = 0.0;
+  if (uEyes.x <= 0.001) return vec3(0.0);
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < 2; i++) {
+    vec2 e = (i == 0 ? EYE_L : EYE_R) + uEyes.yz * vec2(0.014, 0.01);
+    vec2 d = (uv1 - e) * vec2(uAI, 1.0);
+    float r = length(d), R = 0.0095 * uEyes.w;
+    float core = smoothstep(R, R * 0.25, r);
+    c += uEyeC * uEyes.x * (core * 2.6 + 0.6 * exp(-r * r / (R * R * 6.0)));
+    k = max(k, core * uEyes.x);
+  }
+  return c;
+}
+vec3 world(vec2 p) {
+  vec2 pe = p;                                     // the eyes stay where they are when everything else falls
+  if (uCrumble.x > 0.0) {                          // the memento mori: every dot falls like sand, then rises back
+    vec2 px = vec2(p.x * uUnit + 0.5 * uRes.x, 0.5 * uRes.y - p.y * uUnit) - uOff;
+    vec2 cell = floor(px / uCell);
+    float hc = hash12(vec2(cell.x * 0.37, 3.3)), hd = hash12(cell * 0.13 + 0.7);
+    float delay = 0.15 + 1.1 * hc + 0.35 * hd + 0.5 * (p.y * 0.5 + 0.5);
+    float a = max(0.0, uCrumble.y - delay);
+    float fall = 1.9 * a * a * (1.0 + 0.4 * hd);
+    float back = uCrumble.z > 0.0 ? (1.0 - smoothstep(0.0, 1.0, clamp(uCrumble.z * 1.6 - hc * 0.6, 0.0, 1.0))) * 2.6 : 0.0;
+    if (uCrumble.z > 0.0) fall = back;
+    p.y += fall;
+    if (fall > 2.4) return vec3(0.0) + eyes(uvOf(pe), gEye);
+  }
+  vec2 uv = uvOf(p);
+  // depth: the near things slide against the far ones
+  float d0 = depthAt(uv);
+  vec2 uv1 = uv + (d0 - 0.35) * uPar;
+  uv1 = uv + (depthAt(uv1) - 0.35) * uPar;
+  vec2 suv = uv1;
+  if (uBurn > 0.0 && abs(suv.x - 0.2005) < 0.027 && suv.y < 0.537) {              // the candle, burnt shorter
+    float sh = uBurn * 0.2, top = 0.323 + sh;
+    if (suv.y < top - 0.016) suv.x += 0.075; else suv.y -= sh;
+  }
+  vec3 paint = texture(uPaint, clamp(suv, vec2(0.001), vec2(0.999))).rgb;
+  // its own light, a little dimmed, and the candle's, warm, falling off from the flame
+  vec2 dw = (uv1 - uFlame.xy - vec2(0.0, -0.03)) * vec2(uAI, 1.0);
+  float lit = uLightK * uFlame.z * 0.32 / (1.0 + dot(dw, dw) / 0.016);
+  vec3 col = paint * (uAmb + lit * mix(vec3(1.0), uFlameC, 0.6));
+  float core, fl = flame(uv, core);
+  col = mix(col, uFlameC * (1.1 + 0.6 * core), clamp(fl, 0.0, 1.0));
+  col = mix(col, vec3(1.0), core * uFlame.z);
+  vec2 fd = (uv - uFlame.xy - vec2(0.0, -uFlameH * 0.45)) * vec2(uAI, 1.0);
+  col += uFlameC * uFlame.z * 0.12 * exp(-dot(fd, fd) / 0.0006);          // the air right around the flame
+  gFlame += max(fl, core) * 0.25;
+  float ek;
+  vec3 ec = eyes(uvOf(pe) + (uv1 - uv), ek);
+  vec2 de = (uv1 - (EYE_L + EYE_R) * 0.5) * vec2(uAI, 1.0);
+  col += paint * uEyeC * uEyes.x * 1.4 * exp(-dot(de, de) / 0.005);              // their light on the bone around them
+  col += ec;
+  gEye += ek * 0.25;
+  vec2 wk = (uv - uFlame.xy) * vec2(uAI, 1.0);
+  float ember = uWickE > 0.001 ? uWickE * (1.0 - smoothstep(0.0012, 0.004, length(wk - vec2(0.0, 0.002)))) : 0.0;
+  col += vec3(1.0, 0.35, 0.15) * ember * 1.6;
+  gFlame += ember * 0.12;
+  float bead = uFlame2.w * (1.0 - smoothstep(0.0008, 0.0024, length((wk - vec2(0.0, 0.0025)) / vec2(1.0, 1.4))));
+  col = mix(col, vec3(0.3, 0.5, 1.0), clamp(bead, 0.0, 1.0));
+  gBead += bead * 0.25;
+  if (uAge.x > 0.0) {                              // five hundred years: the varnish browns, the paint cracks and flakes, dust settles
+    float age = uAge.x * (uAge.y < 0.0 ? 1.0 : smoothstep(uAge.y - 0.008, uAge.y + 0.008, uv1.x));
+    float spreadD = length((uv1 - vec2(0.476, 0.44)) * vec2(uAI, 1.0));
+    float hA, hB;
+    float eA = cracks(uv1, 38.0, hA), eB = cracks(uv1 + 3.7, 95.0, hB);
+    float reach = age * 1.7 - spreadD * 1.1;
+    float crack = max((1.0 - smoothstep(0.015, 0.055, eA)) * smoothstep(0.0, 0.15, reach - hA * 0.3),
+                      0.7 * (1.0 - smoothstep(0.02, 0.07, eB)) * smoothstep(0.0, 0.15, reach - 0.25 - hB * 0.3));
+    col = mix(col, col * vec3(0.95, 0.72, 0.36), clamp(age * 1.1, 0.0, 1.0)) * (1.0 - 0.45 * age);
+    col *= 1.0 - 0.85 * crack;
+    float flake = step(hB, 0.1 * age * age) * smoothstep(0.2, 0.4, reach) * step(0.025, eB);
+    col = mix(col, vec3(0.06, 0.045, 0.03), flake);
+    float dust = step(hash12(floor(uv1 * vec2(uAI, 1.0) * 420.0)), 0.06 * age * age);
+    col += vec3(0.42, 0.4, 0.36) * dust * 0.5;
+    col += ec * age * 1.1;                                                    // its eyes glow through it all
+    if (uAge.y >= 0.0) col += vec3(1.0, 0.95, 0.85) * 0.25 * exp(-pow((uv1.x - uAge.y) / 0.012, 2.0)) * uAge.x;   // the cleaning's wet edge
+  }
+  float sm = smoke(uv);
+  col = mix(col, vec3(0.75, 0.72, 0.7) * (0.5 + 0.6 * lit + 0.35 * uPlume), clamp(sm, 0.0, 0.85));
+  if (uDustK > 0.0) {                              // dust turning in the light
+    vec2 g = uv * vec2(uAI, 1.0) * 70.0 + vec2(uT * 0.9, -uT * 0.35);
+    vec2 id = floor(g);
+    float h = hash12(id);
+    vec2 o = vec2(hash12(id + 3.1), hash12(id + 7.7)) * 0.6 + 0.2 + 0.15 * vec2(sin(uT * 0.7 + h * 30.0), cos(uT * 0.5 + h * 20.0));
+    float spk = step(0.975, h) * smoothstep(0.14, 0.03, length(fract(g) - o));
+    float dl = spk * uDustK * smoothstep(0.05, 0.3, lit) * (0.5 + 0.5 * sin(uT * 2.0 + h * 50.0));
+    col += mix(uFlameC, vec3(1.0), 0.5) * dl * 0.6;
+    gDust += dl * 0.25;
+  }
+  return col;
+}
+const float BAY[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+// Print it: each dot takes one ink, chosen by how light it is there and an ordered dither.
+vec3 post(vec3 col, vec2 p0) {
+  vec2 px = vec2(p0.x * uUnit + 0.5 * uRes.x, 0.5 * uRes.y - p0.y * uUnit) - uOff;
+  ivec2 c = ivec2(floor(px / uCell));
+  float thr = BAY[(c.y & 3) * 4 + (c.x & 3)] / 16.0;
+  float l = dot(col, vec3(0.299, 0.587, 0.114));
+  float t = pow(clamp((l - 0.1) / 0.7, 0.0, 1.0), 1.1 * uContrast);
+  float v = t < 0.15 ? t / 0.15 : (t < 0.45 ? 1.0 + (t - 0.15) / 0.3 : (t < 0.8 ? 2.0 + (t - 0.45) / 0.35 : 3.0));
+  int lvl = int(min(3.0, floor(v + thr)));
+  vec3 ink = lvl == 0 ? vec3(0.0) : (lvl == 1 ? uDeep : (lvl == 2 ? uMid : uLightI));
+  float hr = hash12(vec2(c) * 0.71 + 3.3);
+  float cold = clamp((0.24 - l) * 3.0, 0.0, 1.0) * step(0.06, l) * 0.6;           // the deepest shadows go cold, scattered
+  if (lvl == 1 && hr < cold) ink = uCold;
+  if (lvl == 0 && hash12(vec2(c) * 0.37 + 1.7) < 0.008 + 0.06 * clamp(l * 5.0, 0.0, 1.0)) ink = uDeep * 0.6;
+  if (gFlame > 0.12) ink = mix(uFlameC, vec3(1.0), clamp(gFlame * 1.2 - 0.3, 0.0, 1.0));     // the flame keeps its own colour
+  if (gDust > 0.1) ink = mix(uMid, uLightI, 0.5);
+  if (gBead > 0.1) ink = vec3(0.35, 0.55, 1.0);
+  if (gEye > 0.1) ink = mix(uEyeC, vec3(1.0, 0.85, 0.8), clamp(gEye * 1.6 - 0.95, 0.0, 0.55));
+  return ink;
+}
+`;
+
+let C = null, st = null, paintTex = null;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Sound: a low hum in the room and a clock somewhere; the candle, the jaw, its eyes. Nothing hissing,
+//  nothing gliding: struck things, bells, low strings.
+// ─────────────────────────────────────────────────────────────────────────────
+const M = GW.mtof;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const Snd = GW.soundKit({
+  reverb: [4.5, 2.4],
+  bed() {
+    const c = this.ctx, out = c.createGain(); out.gain.value = 0;
+    this.send(out, 0.8, 0.5);
+    const nodes = [];
+    for (const [f, g] of [[41.2, 0.04], [61.7, 0.022], [82.4, 0.012], [123.5, 0.004]]) {
+      const o = c.createOscillator(); o.frequency.value = f;
+      const gg = c.createGain(); gg.gain.value = g;
+      const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = 0.03 + 0.04 * Math.random(); lg.gain.value = g * 0.6;
+      lfo.connect(lg); lg.connect(gg.gain); o.connect(gg); gg.connect(out); o.start(); lfo.start(); nodes.push(o, lfo);
+    }
+    const b = this.pcm(2);                           // a clock in another room
+    this.clk(b, 0.0, 1, -0.4); this.clk(b, 1.0, 0.85, -0.4);
+    const ab = c.createBuffer(2, b.n, b.sr); ab.getChannelData(0).set(b.L); ab.getChannelData(1).set(b.R);
+    const sN = c.createBufferSource(); sN.buffer = ab; sN.loop = true;
+    const g = c.createGain(); g.gain.value = 0.45; sN.connect(g); g.connect(out); sN.start(); nodes.push(sN);
+    out.gain.setTargetAtTime(1, c.currentTime, 2.5);
+    this.bedNodes = { out, nodes };
+  },
+  unbed() {
+    const b = this.bedNodes; if (!b) return;
+    b.out.gain.setTargetAtTime(0, this.ctx.currentTime, 0.6);
+    setTimeout(() => b.nodes.forEach(o => { try { o.stop(); } catch (e) { /* stopped */ } }), 3500);
+    this.bedNodes = null;
+  },
+  clk(b, t0, k, pan) { this.mode(b, t0, 2450 * k, 0.04, 0.0045, pan); this.mode(b, t0, 1180 * k, 0.03, 0.014, pan); this.mode(b, t0 + 0.003, 3900 * k, 0.014, 0.002, pan); },
+  gust() {                                           // a breath, the flame gone, and in the dark something low
+    if (!this.ok()) return;
+    this.duck(10, 0.2, 3.2, 1.5);
+    const b = this.pcm(4);
+    this.burst(b, 0.0, { g: 0.06, a: 0.03, tau: 0.12, lp: 1300, lp2: 500, hp: 150, pan: -0.5 });   // a short breath, and the flame is gone
+    this.mode(b, 0.2, 55, 0.12, 0.3, -0.3, 0.3, 0.05);
+    this.play(b, 0, 1, 0.5);
+    this.glass(M(57), this.T(1.0), 2.6, 0.026, 0.0, 0.9, false);       // the eyes: two notes a semitone apart
+    this.glass(M(58), this.T(1.1), 2.4, 0.02, 0.2, 1.0, false);
+  },
+  relight() {                                        // a match struck and the wick taking: a scratch, a flare, a soft breath of flame
+    if (!this.ok()) return;
+    const b = this.pcm(2.2);
+    this.burst(b, 0.0, { g: 0.09, a: 0.004, tau: 0.045, d: 0.12, lp: 6000, hp: 1600, pan: -0.5 });
+    for (let i = 0; i < 18; i++) this.burst(b, 0.02 + Math.random() * 0.09, { g: rnd(0.02, 0.06), a: 0, tau: rnd(0.0006, 0.002), lp: 9000, hp: 2000, pan: -0.5 });
+    this.burst(b, 0.1, { g: 0.07, a: 0.03, tau: 0.25, lp: 1600, lp2: 700, hp: 180, pan: -0.5 });
+    this.burst(b, 0.35, { g: 0.025, a: 0.2, tau: 0.6, lp: 700, hp: 120, pan: -0.5 });
+    this.play(b, 0, 2.6, 0.3);
+  },
+
+  age() {                                            // a clock running faster and faster; old wood creaking; then a cleaning and a fresh chord
+    if (!this.ok()) return;
+    this.duck(10, 0.2, AGE.grow + AGE.hold + AGE.wipe, 2);
+    const T = AGE.grow, b = this.pcm(T + AGE.hold + AGE.wipe + 3);
+    let tt = 0.05, gap = 0.45, k = 0;
+    while (tt < T) { this.clk(b, tt, k % 2 ? 0.86 : 1, k % 2 ? -0.35 : 0.35); k++; tt += gap; gap = Math.max(0.045, gap * 0.88); }
+    for (let i = 0; i < 7; i++) this.mode(b, 0.6 + Math.random() * (T - 0.6), rnd(45, 90), 0.08, rnd(0.4, 0.9), rnd(-0.6, 0.6), rnd(-0.3, 0.3), 0.4);   // creaks
+    for (let i = 0; i < 40; i++) this.mode(b, Math.pow(Math.random(), 0.6) * T, rnd(2500, 5500), rnd(0.004, 0.01), 0.003, rnd(-0.8, 0.8));             // paint flaking
+    const W = T + AGE.hold;
+    this.burst(b, W, { g: 0.04, a: 0.3, tau: 0.6, lp: 1800, lp2: 500, pan: -0.6 });
+    this.play(b, 0, 1, 0.5);
+    this.swell([38, 45, 50], T, 0.018, 0.2);
+    const r = this.pcm(1.4);
+    [50, 57, 62, 65, 69].forEach((m, i) => this.bell(r, 0.04 + i * 0.03, M(m), 0.03, 1.0, (i / 4 - 0.5)));
+    this.play(this.reverse(r), W + AGE.wipe - 1.3, 1, 0.6);
+    [62, 66, 69, 74].forEach((m, i) => this.glass(M(m), this.T(W + AGE.wipe + i * 0.05), 3.5, 0.016, (i / 3 - 0.5), 0.2, false));
+  },
+  rattle() {                                         // bone on wood
+    if (!this.ok()) return;
+    const b = this.pcm(1.8);
+    let t = 0.01;
+    for (let i = 0; i < 9; i++) {
+      const k = Math.exp(-t * 2.5);
+      this.mode(b, t, rnd(850, 1350), 0.09 * k, 0.012, 0.45); this.mode(b, t, rnd(260, 340), 0.07 * k, 0.03, 0.45); this.mode(b, t + 0.001, rnd(2600, 3600), 0.025 * k, 0.004, 0.45);
+      t += rnd(0.04, 0.11) * (1 + i * 0.12);
+    }
+    this.play(b, 0, 1, 0.45);
+  },
+  eyes() {
+    if (!this.ok()) return;
+    this.duck(8, 0.1, 3.5, 1.5);
+    this.glass(M(45), this.T(0.05), 3.8, 0.035, -0.2, 0.6, false);
+    this.glass(M(46), this.T(0.15), 3.6, 0.026, 0.2, 0.7, false);
+    this.glass(M(81), this.T(0.4), 3.0, 0.008, 0.0, 1.2, false);
+  },
+  wind(dir) {                                        // the clock wound on or back
+    if (!this.ok()) return;
+    const b = this.pcm(0.3);
+    this.clk(b, 0.02, dir > 0 ? 1.15 : 0.78, 0.2); this.clk(b, 0.07, dir > 0 ? 1.0 : 0.7, 0.2);
+    this.play(dir > 0 ? b : this.reverse(b), 0, 2.2, 0.4);
+  },
+  memento() {
+    if (!this.ok()) return;
+    this.duck(30, 0.2, UL_END, 3, 0.8);
+    const T = UL_OUT;
+    const b = this.pcm(T + 0.5);
+    let tt = 0.1, gap = 0.5, k = 0;                  // the clock, faster and faster as it burns
+    while (tt < UL.burn) { this.clk(b, tt, k % 2 ? 0.85 : 1, k % 2 ? -0.3 : 0.3); k++; tt += gap; gap = Math.max(0.06, gap * 0.88); }
+    this.burst(b, UL.burn + 0.1, { g: 0.05, a: 0.05, tau: 0.25, lp: 600, lp2: 200, pan: -0.5 });   // it gutters
+    this.mode(b, T - 0.05, 49, 0.3, 0.5, 0, 0.3, 0.05);
+    this.play(b, 0, 1, 0.5);
+    this.swell([28, 40, 47, 52], UL.burn, 0.02, 0);
+    // the fall: a long run of tiny struck things, like grit, heaviest at first
+    const f = this.pcm(UL.fall + 1.5);
+    this.mode(f, 0, 41, 0.3, 1.4, 0, 0.5, 0.08); this.mode(f, 0, 82, 0.1, 0.7);
+    for (let i = 0; i < 520; i++) { const tt2 = Math.pow(Math.random(), 1.7) * UL.fall; this.mode(f, tt2, rnd(1800, 6500), rnd(0.004, 0.012) * (1 - 0.6 * tt2 / UL.fall), 0.0018, rnd(-0.9, 0.9)); }
+    this.drive(f, 1.3, 0.34);
+    this.play(f, T, 1, 0.55);
+    this.glass(M(57), this.T(T + 0.3), UL.fall + 0.8, 0.026, -0.2, 0.8, false);    // the eyes, alone
+    this.glass(M(58), this.T(T + 0.4), UL.fall + 0.6, 0.02, 0.2, 0.9, false);
+    // and it all comes back: a chord drawn in backwards, then the bell
+    const r = this.pcm(UL.rise + 0.4);
+    [38, 50, 53, 57, 62, 65].forEach((m, i) => this.bell(r, 0.05 + i * 0.02, M(m), 0.03, 1.2, (i / 5 - 0.5)));
+    this.play(this.reverse(r), UL_RISE - 0.1, 1, 0.6);
+    [38, 50, 57, 62, 65, 69].forEach((m, i) => this.glass(M(m), this.T(UL_END - 0.5 + i * 0.04), 5, 0.01, (i / 5 - 0.5) * 0.9, 0.05, false));
+  },
+});
+const E = { t: 0, par: [0, 0], fl: 1, lean: 0, vel: [0, 0], last: null, flick: 0, col: null,
+  burn: 0, out: 0, amb: 0.95, eyes: 0, eyeSize: 1, look: [0, 0], smokeB: 0, jaw: [0, 0],
+  gust: null, aging: null, watch: null, dark: false, relight: 0, ult: null, crumble: [0, 0, 0, 0] };
+const VIEW = [0.47, 0.42, 0.5, 0.26];
+function layout() {
+  const asp = GW.view.aspect;
+  let hy = Math.min(0.265, 0.5 * AI / asp * 0.985);
+  let hx = hy * asp / AI;
+  if (hx > 0.495) { hx = 0.495; hy = hx * AI / asp; }
+  VIEW[2] = hx; VIEW[3] = hy;
+  VIEW[0] = clamp(0.475, hx + 0.004, 1 - hx - 0.004);
+  VIEW[1] = clamp(0.42, hy + 0.004, 1 - hy - 0.004);
+}
+function themeCols() {
+  const P = GW.palette(), h = GW.hex, o = {};
+  for (const k of ['inkDeep', 'inkMid', 'inkLight', 'inkCold', 'flameColor', 'eyeColor']) o[k] = h(P[k]);
+  return o;
+}
+let noiseT = 0;
+const n1 = x => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f), h = k => { const s = Math.sin(k * 127.1) * 43758.5453; return s - Math.floor(s); }; return h(i) * (1 - u) + h(i + 1) * u; };
+// ─────────────────────────────────────────────────────────────────────────────
+//  What you can do
+// ─────────────────────────────────────────────────────────────────────────────
+// Click: a gust. The flame leans over and goes out; the room goes dark; two embers light deep in the skull's
+// eyes and watch you. Then the wick catches again by itself.
+function gust() {
+  if (E.ult || (E.gust && st.time - E.gust.t0 < 3.8)) return;
+  E.gust = { t0: st.time, x: st.cursorOn ? st.cursor[0] : 0.5 };
+  if (Snd.gust) Snd.gust();
+}
+// Right-click: five hundred years. The painting ages in front of you: the varnish browns, a net of cracks
+// spreads out from the skull, flakes of paint come away, dust settles, a clock somewhere runs faster and
+// faster; in the dark of it the skull's eyes begin to glow. Then a restorer's cleaning sweeps across and
+// it is new again.
+const AGE = { grow: 4.2, hold: 0.7, wipe: 1.3 };
+function age() {
+  if (E.ult || E.aging) return;
+  E.aging = { t0: st.time };
+  if (Snd.age) Snd.age();
+}
+function stepAge() {
+  E.ageU = [0, -1, 0, 0];
+  const ag = E.aging;
+  if (!ag) return;
+  const a = st.time - ag.t0, endW = AGE.grow + AGE.hold;
+  if (a > endW + AGE.wipe + 0.2) { E.aging = null; return; }
+  const k = Math.pow(smooth(0, AGE.grow, a), 1.25);
+  E.ageU = [k, a > endW ? -0.06 + 1.12 * smooth(endW, endW + AGE.wipe, a) : -1, 0, 0];
+}
+// Double-click: its eyes open and follow you for a while, candle or no candle.
+function watch() {
+  if (E.ult) return;
+  E.watch = { t0: st.time };
+  if (Snd.eyes) Snd.eyes();
+}
+// Middle-click: lights out, until you middle-click again.
+function toggleDark() {
+  if (E.ult) return;
+  E.dark = !E.dark;
+  if (E.dark) { if (Snd.gust) Snd.gust(); } else { E.relight = st.time; if (Snd.relight) Snd.relight(); }
+}
+// Scroll: time. The candle burns down, or grows back.
+function wind(dy) {
+  if (E.ult) return;
+  const dir = dy > 0 ? 1 : -1;
+  E.burn = clamp(E.burn + dir * 0.05, 0, 0.92);
+  if (Snd.wind) Snd.wind(dir);
+}
+// Hold: memento mori. The candle burns down to nothing and gutters out; its eyes light; the whole picture
+// falls away in dots like sand. A beat of black, the eyes close, and it all rises back into place.
+const UL = { burn: 4.0, gutter: 0.6, fall: 3.0, black: 0.8, rise: 2.2 };
+const UL_OUT = UL.burn + UL.gutter, UL_BLACK = UL_OUT + UL.fall, UL_RISE = UL_BLACK + UL.black, UL_END = UL_RISE + UL.rise;
+function ultimate() {
+  if (E.ult) return;
+  E.ult = { t0: st.time, burn0: E.burn };
+  E.gust = null; E.watch = null;
+  if (Snd.memento) Snd.memento();
+}
+function stepActs(dt) {
+  const t = st.time;
+  let outT = E.dark ? 1 : 0, eyesT = E.dark ? 0.75 : 0, sizeT = 1, leanX = 0, ambT = 0.95, smokeT = 0;
+  E.blowZ = 1; E.flame2 = [1, 1, 0, 0];
+  if (E.gust) {                                    // a breath: the flame is pushed over, stretched thin, lifts off the wick and is gone
+    const a = t - E.gust.t0, side = E.gust.x > 0.2 ? -1 : 1;
+    const push = smooth(0, 0.07, a);
+    if (a < 0.24) leanX = side * 1.15 * push;
+    E.flame2 = [1 + 0.35 * push * (1 - smooth(0.12, 0.24, a)), 1 - 0.4 * push, 0.035 * smooth(0.1, 0.24, a), 0.9 * smooth(0.08, 0.12, a) * (1 - smooth(0.16, 0.3, a))];
+    E.blowZ = a < 3.2 ? 1 - smooth(0.08, 0.24, a) : 1;
+    if (a > 0.12 && a < 3.2) outT = 1;
+    eyesT = Math.max(eyesT, smooth(0.8, 1.2, a) * (1 - smooth(2.6, 3.05, a)));
+    if (a > 3.2 && !E.gust.lit) { E.gust.lit = true; E.relight = t; if (Snd.relight) Snd.relight(); }
+    if (a > 3.8) E.gust = null;
+  }
+  if (E.aging) {
+    const a = t - E.aging.t0;
+    eyesT = Math.max(eyesT, 0.75 * smooth(2.4, AGE.grow, a) * (1 - smooth(AGE.grow + AGE.hold, AGE.grow + AGE.hold + 0.6, a)));
+    sizeT = 1.15;
+  }
+  if (!E.ult) E.flickBoost = 1;
+  if (E.eyeFlash && t - E.eyeFlash < 1.2) { eyesT = Math.max(eyesT, 1 - smooth(0.35, 1.1, t - E.eyeFlash)); sizeT = 1.2; }
+  if (E.watch) {
+    const a = t - E.watch.t0;
+    eyesT = Math.max(eyesT, 0.95 * smooth(0.1, 0.6, a) * (1 - smooth(3.6, 4.4, a)));
+    sizeT = 1.3;
+    if (a > 4.5) E.watch = null;
+  }
+  if (E.ult) {
+    const a = t - E.ult.t0;
+    if (a < UL.burn) {                                         // it burns down, faster and faster, wilder
+      const k = a / UL.burn;
+      E.burn = E.ult.burn0 + (0.95 - E.ult.burn0) * k * k;
+      E.flickBoost = 1 + 2.5 * k;
+      smokeT = 1 + 2 * k;
+    } else if (a < UL_OUT) {                                   // gutters, goes out
+      outT = 1; smokeT = 0; eyesT = smooth(UL.burn + 0.2, UL_OUT, a);
+    } else if (a < UL_RISE) {                                  // falls away; the eyes hang in the dark, then close
+      outT = 1; ambT = 0.2; eyesT = 1 - smooth(UL_BLACK + 0.2, UL_RISE, a); sizeT = 1.4;
+      E.crumble = [1, a - UL_OUT, 0, 0];
+    } else if (a < UL_END) {                                   // and rises back
+      const k = (a - UL_RISE) / UL.rise;
+      outT = k < 0.75 ? 1 : 0; ambT = 0.95; E.burn = 0;
+      E.crumble = [1, 9, Math.max(1e-3, k), 0];
+      if (k >= 0.75 && !E.ult.lit) { E.ult.lit = true; E.relight = t; if (Snd.relight) Snd.relight(); }
+    } else { E.ult = null; E.crumble = [0, 0, 0, 0]; E.flickBoost = 1; }
+  }
+  if (outT > 0.5) ambT = Math.min(ambT, 0.26);
+  E.out += (outT - E.out) * Math.min(1, dt * (outT > E.out ? 45 : 2.5));
+  E.outFor = outT > 0.5 ? (E.outFor || 0) + dt : 0;
+  E.amb += (ambT - E.amb) * Math.min(1, dt * (ambT > E.amb ? 4.5 : (E.gust || E.dark ? 30 : 2.2)));
+  E.eyes += (eyesT - E.eyes) * Math.min(1, dt * 3);
+  E.eyeSize += (sizeT - E.eyeSize) * Math.min(1, dt * 3);
+  E.smokeB += (smokeT - E.smokeB) * Math.min(1, dt * 14);
+  E.leanX = leanX;
+  // where the eyes look: at you
+  const lt = st.cursorOn ? [clamp(st.cursor[0] * 0.6, -1, 1), clamp(st.cursor[1] * 0.8 + 0.2, -1, 1)] : [0.3 * Math.sin(E.t * 0.2), 0];
+  E.look[0] += (lt[0] - E.look[0]) * Math.min(1, dt * 5); E.look[1] += (lt[1] - E.look[1]) * Math.min(1, dt * 5);
+}
+function nextTheme() {
+  const keys = Object.keys(S.THEMES), i = keys.indexOf(C.theme);
+  GW.set({ theme: keys[(i + 1) % keys.length] });
+}
+
+function start() {
+GW.start({
+  id: 'vanitas', name: 'Vanitas', schema: S, accent: '#ff2d6f',
+  glsl: GLSL,
+  soundKeys: ['ambience', 'sfx'],
+  help: 'Click: a gust puts the candle out &middot; Right-click: five hundred years &middot; Double-click: its eyes open &middot; Middle-click: lights out &middot; Scroll: the candle burns down or grows back &middot; Hold: memento mori<br>Keys: Space gust &middot; A five hundred years &middot; E eyes &middot; D dark &middot; M memento mori &middot; C colours &middot; H HUD',
+  init(gl) {
+    C = GW.cfg; st = GW.st;
+    E.col = themeCols();
+    paintTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, paintTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, IMG);
+    GW.texParams(false);
+  },
+  resize() { layout(); },
+  busy() { return !!(E.gust || E.aging || E.watch || E.ult) || (E.smokeCut && E.smokeCut[0] > 0 && E.smokeCut[0] < 0.4) || E.out > 0.02 && E.out < 0.98 || E.eyes > 0.01 && E.eyes < 0.99; },
+  update(dt) {
+    E.t += dt;
+    const t = E.t;
+    // the cursor: where you are moves the view a little; how fast you move is a draught on the flame
+    const cur = st.cursorOn ? st.cursor : [0.25 * Math.sin(t * 0.07), 0.1 * Math.sin(t * 0.05)];
+    const asp = GW.view.aspect, k = Math.min(1, dt * 2.5);
+    E.par[0] += (-cur[0] / asp * 0.016 * C.depth - E.par[0]) * k;
+    E.par[1] += (cur[1] * 0.011 * C.depth - E.par[1]) * k;
+    if (st.cursorOn && E.last) {
+      const vx = (st.cursor[0] - E.last[0]) / Math.max(dt, 1e-3);
+      E.vel[0] += (vx - E.vel[0]) * Math.min(1, dt * 6);
+    } else E.vel[0] *= Math.exp(-dt * 3);
+    E.last = st.cursorOn ? st.cursor.slice() : null;
+    const leanT = clamp(-E.vel[0] * 0.25, -1.2, 1.2) + 0.12 * (n1(t * 0.6) - 0.5) * C.flicker;
+    E.lean += (leanT - E.lean) * Math.min(1, dt * (E.gust ? 30 : 4));
+    // the flame breathes
+    const f = C.flicker;
+    stepActs(dt);
+    stepAge();
+    E.lean += (E.leanX || 0) * 0.5;
+    const fb = (E.flickBoost || 1) * f;
+    const ra = st.time - E.relight, regrow = smooth(0, 0.3, ra) * (1 + 0.35 * Math.exp(-ra * 4) * smooth(0, 0.15, ra));
+    const alive = (1 - (E.gust ? 0 : E.out)) * (E.blowZ == null ? 1 : E.blowZ);
+    E.fl = C.candle ? (1 + fb * (0.16 * (n1(t * 7.3) - 0.5) + 0.08 * (n1(t * 19.0 + 4) - 0.5) + 0.05 * Math.sin(t * 2.1)) - Math.min(0.35, Math.abs(E.lean) * 0.12)) * alive * regrow : 0;
+    // when the flame dies the last of its smoke lets go of the wick and floats off; lit again, it grows back from the wick
+    const on = E.fl > 0.15;
+    if (on !== E.smokeOn) { E.smokeOn = on; E.smokeT0 = st.time; }
+    const sa = st.time - (E.smokeT0 || -99);
+    E.smokeCut = on ? [0, Math.min(1, 0.06 + sa * 0.22)] : [sa * 0.2, 1];
+    const tc = themeCols(), kk = Math.min(1, dt * 2.5);
+    for (const n in tc) for (let i = 0; i < 3; i++) E.col[n][i] += (tc[n][i] - E.col[n][i]) * kk;
+  },
+  uniforms(gl, u) {
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, paintTex); gl.bindSampler(3, null);
+    gl.uniform1i(u.uPaint, 3);
+    gl.uniform4fv(u.uView, VIEW);
+    gl.uniform1f(u.uAsp, GW.view.aspect); gl.uniform1f(u.uT, E.t); gl.uniform1f(u.uAI, AI);
+    gl.uniform2fv(u.uPar, E.par);
+    gl.uniform4f(u.uFlame, WICK[0], WICK[1] + E.burn * 0.2, Math.max(0, E.fl), E.lean);
+    gl.uniform4f(u.uEyes, E.eyes, E.look[0], -E.look[1], E.eyeSize);
+    gl.uniform1f(u.uBurn, E.burn);
+    gl.uniform1f(u.uPlume, clamp(E.smokeB / 4, 0, 1));
+    gl.uniform1f(u.uWickE, E.out * Math.max(0, 1 - (E.outFor || 0) / 1.1) * (0.75 + 0.25 * Math.sin(st.time * 23)));
+    gl.uniform4fv(u.uFlame2, E.flame2 || [1, 1, 0, 0]);
+    gl.uniform2fv(u.uSmokeCut, E.smokeCut || [0, 1]);
+    gl.uniform4fv(u.uAge, E.ageU || [0, -1, 0, 0]);
+    gl.uniform4fv(u.uCrumble, E.crumble);
+    gl.uniform3fv(u.uEyeC, E.col.eyeColor);
+    gl.uniform1f(u.uFlameH, 0.052);
+    gl.uniform1f(u.uLightK, C.candleLight); gl.uniform1f(u.uSmokeK, C.smoke * (1 + E.smokeB)); gl.uniform1f(u.uDustK, C.dust * (0.3 + 0.7 * (1 - E.out)));
+    gl.uniform1f(u.uAmb, (C.candle ? 1 : 0.76) * E.amb); gl.uniform1f(u.uContrast, C.contrast);
+    const c = E.col;
+    gl.uniform3fv(u.uDeep, c.inkDeep); gl.uniform3fv(u.uMid, c.inkMid); gl.uniform3fv(u.uLightI, c.inkLight); gl.uniform3fv(u.uCold, c.inkCold); gl.uniform3fv(u.uFlameC, c.flameColor);
+  },
+  gesture(name, x) {
+    const act = what => { if (what === 'gust') gust(); else if (what === 'age') age(); else if (what === 'watch') watch(); else if (what === 'dark') toggleDark(); };
+    if (name === 'click') act(C.click);
+    else if (name === 'right') act(C.rightclick);
+    else if (name === 'dbl') act(C.dblclick);
+    else if (name === 'middle') act(C.middleclick);
+    else if (name === 'wheel') { if (C.wheel === 'burn') wind(x); }
+    else if (name === 'ultimate') ultimate();
+  },
+  actions: { gust, age, watch, dark: toggleDark, theme: nextTheme, ultimate },
+  key(k) { const f = { c: nextTheme, C: nextTheme, ' ': gust, a: age, A: age, e: watch, E: watch, d: toggleDark, D: toggleDark, m: ultimate, M: ultimate }[k]; if (f) f(); },
+  hud() { return 'VANITAS\nOMNIA MORTE CADUNT'; },
+  state() { return { flame: +Math.max(0, E.fl).toFixed(2), out: +E.out.toFixed(2), eyes: +E.eyes.toFixed(2), burn: +E.burn.toFixed(2), dark: E.dark, ult: !!E.ult, view: VIEW.map(v => +v.toFixed(3)) }; },
+  sound: Snd,
+});
+}
+const IMG = new Image();
+IMG.onload = start;
+IMG.src = PAINT.src;
+if (GW.qp.has('debug')) window.__va = { E, VIEW, Snd, gust, age, watch, ultimate };
+})();
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
-// Crimson Eye — Windows host.
+// Glyphwall — Windows host.
 //
-// Puts the web renderer (web\index.html) behind the desktop icons on every monitor. The wallpaper windows can't
+// Puts the web renderer (web/wallpapers/<id>/index.html) behind the desktop icons on every monitor. The wallpaper windows can't
 // receive the mouse there, so the app polls the cursor, listens to a low-level mouse hook, and forwards clicks
 // only when they land on the bare desktop. It rests while a window covers the monitor, while a full-screen app
 // runs, on lock and on sleep, so it costs almost nothing when you can't see it.
@@ -108,6 +108,8 @@ namespace CrimsonEye
         IntPtr hook = IntPtr.Zero;
         EmbedMode embed;
         bool userPaused, systemPaused, fullscreenPaused, mouseHeld, webProblemShown;
+        bool previewSound;
+        readonly ToolStripMenuItem powers = new ToolStripMenuItem("Actions");
         Point lastMouse = new Point(int.MinValue, 0);
         ToolStripMenuItem soundItem, pauseItem, startupItem;
         readonly List<ToolStripMenuItem> eyeItems = new List<ToolStripMenuItem>();
@@ -120,6 +122,8 @@ namespace CrimsonEye
             userPaused = Store.HostBool("paused", false);
             embed = args.Contains("--window") ? EmbedMode.Window : ParseMode(Store.HostString("embed", "auto"));
             hookProc = HookCallback;
+            Store.ImportEye();
+            if (Store.FirstRun) Store.SetHost("active", Store.Active);
             BuildTray();
             rebuildTimer.Tick += (s, e) => { rebuildTimer.Stop(); BuildWalls(); };
             pollTimer.Tick += (s, e) => PollMouse();
@@ -166,9 +170,9 @@ namespace CrimsonEye
             if (webProblemShown) return;
             webProblemShown = true;
             var r = MessageBox.Show(
-                "Crimson Eye needs the Microsoft Edge WebView2 Runtime, which could not be started.\n\n" +
+                "Glyphwall needs the Microsoft Edge WebView2 Runtime, which could not be started.\n\n" +
                 "It is included with Windows 11 and current Windows 10. Open the download page now?\n\n(" + ex.Message + ")",
-                "Crimson Eye", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                "Glyphwall", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
             if (r == DialogResult.Yes) { try { Process.Start("https://go.microsoft.com/fwlink/p/?LinkId=2124703"); } catch (Exception) { } }
             Shutdown();
         }
@@ -179,13 +183,24 @@ namespace CrimsonEye
             if (env == null) return;
             foreach (var w in walls) { try { w.Close(); w.Dispose(); } catch (Exception) { } }
             walls.Clear();
+            powers.DropDownItems.Clear();
             Desktop.Locate();
             var mode = Desktop.Resolve(embed);
             Log.Write("embed mode " + embed + " -> " + mode);
             foreach (var s in Screen.AllScreens)
             {
                 var w = new WallForm(env, s, s.Primary, userPaused, mode);
-                w.PageLoaded += ApplyPause;          // pause state sent before the page existed is applied once it does
+                w.PageLoaded += async () =>
+                {
+                    var items = await w.Actions();
+                    if (!walls.Contains(w)) return;
+                    ApplyPause();
+                    if (previewSound) w.Js("window.Glyphwall && Glyphwall.mute(true)");
+                    if (w != walls[0]) return;
+                    powers.DropDownItems.Clear();
+                    foreach (var action in items)
+                        if (action.Length == 2) powers.DropDownItems.Add(action[1], null, (sender, e) => RunAction(action[0]));
+                };
                 walls.Add(w);
             }
             ApplyPause();
@@ -199,7 +214,7 @@ namespace CrimsonEye
             foreach (var w in walls)
             {
                 bool p = userPaused || systemPaused || fullscreenPaused || w.Occluded;
-                w.Js("window.CrimsonEye&&CrimsonEye.pause(" + (p ? "true" : "false") + ")");
+                w.Js("window.Glyphwall&&Glyphwall.pause(" + (p ? "true" : "false") + ")");
                 w.SetLowMemory(p);
             }
             if (pauseItem != null) pauseItem.Checked = userPaused;
@@ -252,7 +267,7 @@ namespace CrimsonEye
             {
                 if (w.Occluded) continue;
                 int x, y; Rel(w, p, out x, out y);
-                w.Js("window.CrimsonEye&&CrimsonEye.pointer(" + x + "," + y + ")");
+                w.Js("window.Glyphwall&&Glyphwall.pointer(" + x + "," + y + ")");
             }
         }
 
@@ -265,7 +280,7 @@ namespace CrimsonEye
                     int msg = (int)wParam;
                     if (msg == Native.WM_LBUTTONUP)
                     {
-                        if (mouseHeld) { mouseHeld = false; ui.Post(_ => Broadcast("window.CrimsonEye&&CrimsonEye.input({t:'up',b:0})"), null); }
+                        if (mouseHeld) { mouseHeld = false; ui.Post(_ => Broadcast("window.Glyphwall&&Glyphwall.input({t:'up',b:0})"), null); }
                     }
                     else if (msg == Native.WM_LBUTTONDOWN || msg == Native.WM_RBUTTONDOWN || msg == Native.WM_MBUTTONDOWN || msg == Native.WM_MOUSEWHEEL)
                     {
@@ -291,12 +306,12 @@ namespace CrimsonEye
                 int x, y; Rel(w, pt, out x, out y);
                 switch (msg)
                 {
-                    case Native.WM_LBUTTONDOWN: w.Js("window.CrimsonEye&&CrimsonEye.input({t:'down',b:0,x:" + x + ",y:" + y + "})"); break;
-                    case Native.WM_RBUTTONDOWN: w.Js("window.CrimsonEye&&CrimsonEye.input({t:'down',b:2,x:" + x + ",y:" + y + "})"); break;
-                    case Native.WM_MBUTTONDOWN: w.Js("window.CrimsonEye&&CrimsonEye.input({t:'down',b:1,x:" + x + ",y:" + y + "})"); break;
+                    case Native.WM_LBUTTONDOWN: w.Js("window.Glyphwall&&Glyphwall.input({t:'down',b:0,x:" + x + ",y:" + y + "})"); break;
+                    case Native.WM_RBUTTONDOWN: w.Js("window.Glyphwall&&Glyphwall.input({t:'down',b:2,x:" + x + ",y:" + y + "})"); break;
+                    case Native.WM_MBUTTONDOWN: w.Js("window.Glyphwall&&Glyphwall.input({t:'down',b:1,x:" + x + ",y:" + y + "})"); break;
                     case Native.WM_MOUSEWHEEL:
                         double dy = -delta / 120.0 * 100.0;          // a wheel notch is 100 px, the same as a browser
-                        w.Js("window.CrimsonEye&&CrimsonEye.input({t:'wheel',dy:" + dy.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + ",mode:0})");
+                        w.Js("window.Glyphwall&&Glyphwall.input({t:'wheel',dy:" + dy.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + ",mode:0})");
                         break;
                 }
             }
@@ -319,16 +334,10 @@ namespace CrimsonEye
         void BuildTray()
         {
             var m = new ContextMenuStrip();
-            m.Items.Add(new ToolStripMenuItem("Crimson Eye") { Enabled = false });
+            m.Items.Add(new ToolStripMenuItem("Glyphwall") { Enabled = false });
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("Settings…", null, (s, e) => OpenSettings());
-            m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("Next Pattern", null, (s, e) => RunAction("next"));
-            m.Items.Add("Summon the Seal", null, (s, e) => RunAction("seal"));
-            m.Items.Add("A Hundred Eyes", null, (s, e) => RunAction("eyes"));
-            m.Items.Add("Other Dimension (toggle)", null, (s, e) => RunAction("dimension"));
-            m.Items.Add("Ultimate", null, (s, e) => RunAction("ultimate"));
-            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("Library…", null, (s, e) => OpenSettings());
+            m.Items.Add(powers);
             var eyes = new ToolStripMenuItem("Eyes");
             for (int n = 1; n <= 10; n++)
             {
@@ -360,9 +369,11 @@ namespace CrimsonEye
             trouble.DropDownItems.Add("Restart wallpaper", null, (s, e) => BuildWalls());
             m.Items.Add(trouble);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("Quit Crimson Eye", null, (s, e) => Shutdown());
+            m.Items.Add("Quit Glyphwall", null, (s, e) => Shutdown());
             m.Opening += (s, e) =>
             {
+                eyes.Visible = Store.Active == "crimson-eye";
+                powers.Enabled = powers.DropDownItems.Count != 0;
                 int eyesNow = ConfigInt("eyes", 1);
                 foreach (var it in eyeItems) it.Checked = (int)it.Tag == eyesNow;
                 soundItem.Checked = ConfigBool("sound", true);
@@ -371,7 +382,7 @@ namespace CrimsonEye
                 foreach (var kv in modeItems) kv.Value.Checked = kv.Key == embed;
             };
             tray.Icon = AppIcon.Tray;
-            tray.Text = "Crimson Eye";
+            tray.Text = "Glyphwall";
             tray.ContextMenuStrip = m;
             tray.DoubleClick += (s, e) => OpenSettings();
             tray.Visible = true;
@@ -382,17 +393,16 @@ namespace CrimsonEye
 
         void RunAction(string name)
         {
-            string js = "window.CrimsonEye&&CrimsonEye.action('" + new string(name.Where(char.IsLetter).ToArray()) + "')";
+            string js = "window.Glyphwall&&Glyphwall.action(" + Store.Json(name) + ")";
             Broadcast(js);
-            if (settings != null) settings.Js(js);
         }
 
         void SetValue(string key, object value)
         {
             var d = Store.Diff; d[key] = value; Store.Diff = d;
-            string js = "window.CrimsonEye&&CrimsonEye.set(" + Store.Json(new Dictionary<string, object> { { key, value } }) + ")";
+            string js = "window.Glyphwall&&Glyphwall.set(" + Store.Json(new Dictionary<string, object> { { key, value } }) + ")";
             Broadcast(js);
-            if (settings != null) settings.Js(js);
+            if (settings != null) settings.Js("window.GlyphwallLibrary && GlyphwallLibrary.setConfig(" + Store.Json(Store.Active) + "," + Store.Json(d) + ")");
         }
 
         void TogglePause()
@@ -411,7 +421,7 @@ namespace CrimsonEye
 
         static bool GetStartup()
         {
-            using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("CrimsonEye") != null;
+            using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("Glyphwall") != null;
         }
         static void SetStartup(bool on)
         {
@@ -420,11 +430,11 @@ namespace CrimsonEye
                 using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 {
                     if (k == null) return;
-                    if (on) k.SetValue("CrimsonEye", "\"" + Application.ExecutablePath + "\" --background");
-                    else k.DeleteValue("CrimsonEye", false);
+                    if (on) k.SetValue("Glyphwall", "\"" + Application.ExecutablePath + "\" --background");
+                    else k.DeleteValue("Glyphwall", false);
                 }
             }
-            catch (Exception ex) { MessageBox.Show("Could not change the startup entry.\n" + ex.Message, "Crimson Eye"); }
+            catch (Exception ex) { MessageBox.Show("Could not change the startup entry.\n" + ex.Message, "Glyphwall"); }
         }
 
         // Settings window ------------------------------------------------------------------------
@@ -433,7 +443,7 @@ namespace CrimsonEye
             if (env == null) return;
             if (settings != null && !settings.IsDisposed) { settings.WindowState = FormWindowState.Normal; settings.Activate(); settings.BringToFront(); return; }
             settings = new SettingsForm(env, this);
-            settings.FormClosed += (s, e) => { settings = null; };      // frees the panel's memory while it's closed
+            settings.FormClosed += (s, e) => { settings = null; MuteForPreview(false); };      // frees the panel's memory while it's closed
             settings.Show();
             settings.Activate();
         }
@@ -443,18 +453,38 @@ namespace CrimsonEye
         {
             var o = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
             object t; if (!o.TryGetValue("type", out t)) return;
-            if ((string)t == "config")
+            if ((string)t == "previewSound")
+            {
+                object on;
+                MuteForPreview(o.TryGetValue("on", out on) && true.Equals(on));
+                return;
+            }
+            object raw;
+            if (!o.TryGetValue("id", out raw) || !Store.Ids.Contains(raw as string)) return;
+            string id = (string)raw;
+            if ((string)t == "apply" && id != Store.Active)
+            {
+                Store.Active = id;
+                BuildWalls();
+            }
+            else if ((string)t == "config")
             {
                 object cfg, changed;
-                if (o.TryGetValue("config", out cfg) && cfg is Dictionary<string, object>) Store.Diff = (Dictionary<string, object>)cfg;
+                if (o.TryGetValue("config", out cfg) && cfg is Dictionary<string, object>) Store.Save(id, (Dictionary<string, object>)cfg);
                 var ch = o.TryGetValue("changed", out changed) ? changed as Dictionary<string, object> : null;
-                if (ch != null && ch.Count > 0) Broadcast("window.CrimsonEye&&CrimsonEye.set(" + Store.Json(ch) + ")");
+                if (id == Store.Active && ch != null && ch.Count > 0) Broadcast("window.Glyphwall&&Glyphwall.set(" + Store.Json(ch) + ")");
             }
-            else if ((string)t == "action")
+            else if ((string)t == "action" && id == Store.Active)
             {
                 object name;
-                if (o.TryGetValue("name", out name)) Broadcast("window.CrimsonEye&&CrimsonEye.action('" + new string(((string)name).Where(char.IsLetter).ToArray()) + "')");
+                if (o.TryGetValue("name", out name) && name is string) RunAction((string)name);
             }
+        }
+
+        void MuteForPreview(bool on)
+        {
+            previewSound = on;
+            Broadcast("window.Glyphwall && Glyphwall.mute(" + Store.Json(on) + ")");
         }
 
         void Shutdown()

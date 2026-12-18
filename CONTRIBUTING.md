@@ -5,17 +5,19 @@ Thanks for helping. The most useful things right now:
 1. **Testing the Windows app on real machines.** Windows 10, Windows 11 23H2, Windows 11 24H2, multiple monitors,
    mixed DPI. Open an issue with your Windows version and the file from tray → Troubleshooting → Open log folder.
 2. **A Linux host** (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for what a host has to do).
-3. Patterns, colour presets, sounds and render styles. Everything configurable is in `web/schema.js`.
+3. New wallpapers, colour presets, sounds and render styles. Each wallpaper keeps everything configurable in its own
+   `web/wallpapers/<id>/schema.js`.
 
 ## Working on the wallpaper
 
-Open `web/index.html` in a browser; it runs standalone. Useful query parameters:
+Run `python3 -m http.server 8771 --directory web` and open `http://localhost:8771/wallpapers/<id>/index.html`; each
+wallpaper runs on its own in a browser. Useful query parameters:
 
 | Parameter | Effect |
 | --- | --- |
 | `?preview` | the settings panel on its own |
 | `?fresh` | ignore saved settings |
-| `?debug` | exposes `window.__ce` (only when served over `http://`, e.g. `python3 -m http.server`) |
+| `?debug` | exposes the wallpaper's internals on `window`, for the console |
 
 Keep the wallpaper dependency-free and offline: no libraries, no fonts, no network requests.
 

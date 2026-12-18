@@ -1,0 +1,39 @@
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:transparent}canvas{display:block}</style></head><body>
+<canvas id="c" width="1024" height="1024"></canvas>
+<script>
+// Glyphwall's icon: a "G" made of characters, warm on one side and cool on the other, in a dark tile.
+const c = document.getElementById('c'), g = c.getContext('2d');
+const P = new URLSearchParams(location.search), SQ = P.has('square');
+const x0 = SQ ? 0 : 100, y0 = SQ ? 0 : 100, S = SQ ? 1024 : 824, R = SQ ? 0 : 185;
+g.save();
+g.beginPath(); g.roundRect(x0, y0, S, S, R); g.clip();
+const bg = g.createLinearGradient(x0, y0, x0 + S, y0 + S); bg.addColorStop(0, '#111117'); bg.addColorStop(1, '#050507');
+g.fillStyle = bg; g.fillRect(x0, y0, S, S);
+const N = 17, cell = S / N, RAMP = ' .:-=+*#%@';
+g.font = `700 ${cell * 0.92}px Menlo, monospace`; g.textAlign = 'center'; g.textBaseline = 'middle';
+const cx = x0 + S / 2, cy = y0 + S / 2, rr = S * 0.31, th = S * 0.085;
+function G(px, py) {                      // signed distance to a "G": a ring open on the right, with a bar coming in
+  const dx = px - cx, dy = py - cy, r = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
+  let d = Math.abs(r - rr) - th;
+  if (a > -0.62 && a < 0.12) d = Math.max(d, Math.min(-a - 0.0, 0) * 0 + 60);        // the opening
+  const bx = Math.max(Math.abs(px - (cx + rr * 0.55)) - rr * 0.45 - th * 0.2, Math.abs(py - (cy + th * 0.15)) - th);
+  return Math.min(d, bx);
+}
+for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+  const px = x0 + (i + 0.5) * cell, py = y0 + (j + 0.5) * cell, d = G(px, py);
+  const inside = Math.max(0, Math.min(1, 0.55 - d / (cell * 0.9)));
+  const h = Math.abs(Math.sin(i * 12.9898 + j * 78.233) * 43758.5453) % 1;
+  let v = inside > 0.02 ? 0.45 + 0.55 * inside : 0.05 + 0.1 * h;
+  const ch = RAMP[Math.min(RAMP.length - 1, Math.max(1, Math.round(v * (RAMP.length - 1))))];
+  const t = (i + (N - 1 - j)) / (2 * N - 2);                 // warm at the bottom left, cool at the top right
+  const warm = [255, 70, 52], cool = [150, 190, 255];
+  const col = warm.map((w, k) => Math.round(w + (cool[k] - w) * t));
+  if (inside <= 0.02) { g.fillStyle = `rgba(${col.join()},${0.16 + 0.1 * h})`; }
+  else { g.shadowColor = `rgba(${col.join()},0.55)`; g.shadowBlur = cell * 0.5; g.fillStyle = `rgb(${col.map(x => Math.min(255, x + 40 * inside)).join()})`; }
+  g.fillText(ch, px, py + cell * 0.04);
+  g.shadowBlur = 0;
+}
+g.restore();
+g.strokeStyle = 'rgba(255,255,255,0.08)'; g.lineWidth = 3; g.beginPath(); g.roundRect(x0 + 1.5, y0 + 1.5, S - 3, S - 3, R); if (!SQ) g.stroke();
+window.__done = true;
+</script></body></html>

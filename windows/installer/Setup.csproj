@@ -1,17 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- The installer: one small .exe with the app inside. Per-user (no administrator rights), and it is also the
-       uninstaller: Settings > Apps > Crimson Eye > Uninstall runs it again with /uninstall.
+       uninstaller: Settings > Apps > Glyphwall > Uninstall runs it again with /uninstall.
        windows/build.sh builds the app first, zips it to payload.zip, then builds this. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <LangVersion>latest</LangVersion>
-    <AssemblyName>CrimsonEye-Setup</AssemblyName>
+    <AssemblyName>Glyphwall-Setup</AssemblyName>
     <RootNamespace>CrimsonEyeSetup</RootNamespace>
-    <Version>1.0.2</Version>
-    <Product>Crimson Eye</Product>
-    <Company>Crimson Eye contributors</Company>
+    <Version>2.0.0</Version>
+    <Product>Glyphwall</Product>
+    <Company>Glyphwall contributors</Company>
     <Copyright>MIT License</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\assets\app.ico</ApplicationIcon>

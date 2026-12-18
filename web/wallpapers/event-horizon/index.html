@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Event Horizon · Glyphwall</title>
+</head>
+<body>
+<script src="../../lib/glyphwall.js"></script>
+<script src="schema.js"></script>
+<script>
+(() => {
+'use strict';
+// ─────────────────────────────────────────────────────────────────────────────
+//  Event Horizon: a black hole made of text.
+//
+//  Light is bent for real: once per resize a shader traces a ray from the camera through every point
+//  of the screen around a Schwarzschild black hole and stores where it crossed the disk's plane (twice:
+//  the near image and the far side thrown over the top) and where it escaped to on the sky. Each frame
+//  then only looks those up: the disk turns, the stars drift, and everything that moves across the
+//  picture (the cursor's own small mass, a second black hole, gravitational waves) bends the lookup.
+//  Units: rs = 1 (the horizon's radius) in the hole's frame; the screen is 2 units tall.
+// ─────────────────────────────────────────────────────────────────────────────
+const S = window.GW_SCHEMA;
+const { clamp, smooth, lerp } = GW;
+const D_CAM = 28, FOV = 0.5, R_MAX = 40, RIN = 3;            // camera distance, view scale, plane-crossing limit, innermost stable orbit
+const SHADOW = 2.598 / (D_CAM * FOV);                          // the shadow's radius on screen at size 1
+const Q2 = 0.45;                                               // the second hole's mass, against the first
+const WOB = 0.15;                                              // how far the first is swung around by the second
+
+const LENS_FS = `#version 300 es
+precision highp float;
+layout(location = 0) out vec4 oHit;
+layout(location = 1) out vec4 oSky;
+uniform vec2 uMapSize, uExtent;
+uniform vec3 uCamPos, uCamR, uCamU, uCamF;
+uniform float uFov, uRMax;
+void main() {
+  vec2 l = (gl_FragCoord.xy / uMapSize * 2.0 - 1.0) * uExtent;
+  vec3 pos = uCamPos;
+  vec3 v = normalize(uCamF + (l.x * uCamR + l.y * uCamU) * uFov);
+  vec3 L = cross(pos, v);
+  float h2 = dot(L, L);
+  vec4 hit = vec4(999.0);
+  int nh = 0;
+  float minR = 1e4;
+  bool captured = false;
+  for (int i = 0; i < 420; i++) {
+    float r2 = dot(pos, pos), r = sqrt(r2);
+    minR = min(minR, r);
+    if (r < 1.0) { captured = true; break; }
+    if (r > 46.0 && dot(pos, v) > 0.0) break;
+    float dt = clamp(0.06 * (r - 0.85), 0.012, 2.0);
+    vec3 a = -1.5 * h2 * pos / (r2 * r2 * r);              // null geodesics of Schwarzschild, in Cartesian form
+    vec3 vh = v + 0.5 * dt * a;
+    vec3 np = pos + dt * vh;
+    float nr2 = dot(np, np), nr = sqrt(nr2);
+    v = vh + 0.5 * dt * (-1.5 * h2 * np / (nr2 * nr2 * nr));
+    if (np.y * pos.y < 0.0 && nh < 2) {                    // through the disk's plane
+      vec3 x = mix(pos, np, pos.y / (pos.y - np.y));
+      if (length(x) < uRMax) { if (nh == 0) hit.xy = x.xz; else hit.zw = x.xz; nh++; }
+    }
+    pos = np;
+  }
+  if (minR > 1e3) minR = 99.0;
+  oHit = hit;
+  oSky = captured ? vec4(0.0) : vec4(normalize(v), min(minR, 99.0));
+}`;
+
+const GLSL = `
+uniform sampler2D uMap0, uMap1;
+uniform vec2 uExtent;
+uniform float uFov;
+uniform vec3 uCamPos, uCamR, uCamU, uCamF;
+uniform float uRin, uRout, uSpinW, uDop, uSpinSign, uDiskB, uRing;
+uniform vec3 uHot, uCold, uCore, uStarC, uJetC;
+uniform float uStarD, uStarB, uTwinkle, uNebula, uDriftA;
+uniform vec2 uBH, uScl;
+uniform float uCurE;
+uniform vec4 uB2;                 // the second hole: centre, shadow radius, lensing radius
+uniform float uB2Ring;
+uniform float uLat;               // the lattice of spacetime, shown while two holes merge
+uniform vec4 uGW;                 // gravitational waves: amplitude, orbital phase, angular rate, speed
+uniform vec2 uCOM;
+uniform vec4 uRip;                // the merger's ripple: centre, radius, strength
+uniform vec4 uJet;                // jets: length, strength, time
+uniform vec4 uTh[4];              // a falling star, on screen: head, tail
+uniform vec4 uTp[4];              //   brightness, width
+uniform vec4 uTd[4];              // the star torn into a stream around the disk: head angle, arc length, head radius, brightness
+uniform vec4 uTw[4];              //   width, outward trail per radian
+uniform vec2 uFlare;              // the disk flares; white flash
+uniform float uAz;                // how far the hole has been turned
+uniform vec4 uWH;                 // the other side: how much of it, impact frame (1 white, 2 ring, 3 negative), -, a burst (how long ago)
+uniform float uPlunge;            // falling in: the stars streaking past
+
+float n3(vec3 p) {
+  vec3 i = floor(p), f = fract(p); vec3 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), u.x), mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), u.x), u.y),
+             mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), u.x), mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), u.x), u.y), u.z);
+}
+// Gas on its orbit, drawn out into arcs: noise on a cylinder (no seam in angle), tight across the radius.
+float streaks(float lr, float ph) {
+  vec3 p = vec3(cos(ph) * 1.7, sin(ph) * 1.7, lr * 8.0);
+  return n3(p) * 0.55 + n3(p * vec3(2.2, 2.2, 2.6) + 7.1) * 0.3 + n3(p * vec3(4.6, 4.6, 5.0) + 3.3) * 0.15;
+}
+vec4 disk(vec2 h) {                                // light from one point of the disk's plane: rgb, opacity
+  float r = length(h), ph = atan(h.y, h.x);
+  vec4 o = vec4(0.0);
+  if (r > uRin * 0.9 && r < uRout * 1.08) {
+    float x = uRin / r;
+    float prof = pow(x, 1.5) * smoothstep(uRin * 0.9, uRin * 1.2, r) * smoothstep(uRout * 1.08, uRout * 0.5, r);
+    float om = uSpinW * pow(x, 1.5) * uSpinSign;   // Kepler: the inside laps the outside
+    const float T = 9.0;                           // two flow phases, so the shear never winds up for ever
+    float ta = fract(uTime / T), tb = fract(uTime / T + 0.5), wa = 1.0 - abs(2.0 * ta - 1.0);
+    float lr = log(r) - uWH.x * uTime * 0.12;
+    float n = wa * streaks(lr, ph + uAz - om * ta * T) + (1.0 - wa) * streaks(lr + 0.37, ph + uAz - om * tb * T + 2.1);
+    n = smoothstep(0.28, 0.9, n);
+    vec3 nv = normalize(uCamPos - vec3(h.x, 0.0, h.y));
+    float beta = sqrt(0.5 / max(r - 1.0, 0.5));
+    float bn = beta * dot(vec3(-h.y, 0.0, h.x) / r * uSpinSign, nv);
+    float g = sqrt(max(1.0 - 1.5 / r, 0.05)) / (1.0 - bn);        // Doppler and gravity: the side coming at you blazes
+    vec3 c = mix(uCold, uHot, smoothstep(0.5, 1.2, g));
+    c = mix(c, uCore, smoothstep(0.45, 1.0, x) * 0.65);
+    float I = prof * (0.3 + 1.15 * n) * pow(g, uDop * 3.0) * uDiskB * (1.0 + uFlare.x * (0.3 + x));
+    c = mix(c, vec3(1.0), clamp(uFlare.y * (0.4 + x), 0.0, 1.0));
+    o.rgb = c * I * 1.55;
+    o.a = clamp(prof * 2.4 * (0.45 + n), 0.0, 1.0);
+  }
+  for (int i = 0; i < 4; i++) {                   // a star torn into a stream, wound around the hole
+    vec4 d = uTd[i];
+    if (d.w <= 0.0) continue;
+    float del = mod((d.x - ph - uAz) * uSpinSign, TAU);
+    for (int k = 0; k < 2; k++) {
+      float dd = del + float(k) * TAU;
+      if (dd > d.y) break;
+      float f = dd / max(d.y, 0.05);
+      float rs = d.z + dd * uTw[i].y;
+      float w = uTw[i].x * (0.5 + 1.2 * f);
+      float e = exp(-(r - rs) * (r - rs) / (w * w)) * pow(1.0 - f, 0.6) * d.w;
+      o.rgb += mix(vec3(1.0), mix(uHot, uCore, 0.3), smoothstep(0.0, 0.45, f)) * e * 1.5;
+      o.a = max(o.a, clamp(e * 1.2, 0.0, 1.0));
+    }
+  }
+  return o;
+}
+vec3 stars(vec3 e) {
+  float az = atan(e.z, e.x) + uAz;
+  e.xz = length(e.xz) * vec2(cos(az), sin(az));
+  e.xz = rot(e.xz, uDriftA);
+  vec3 col = vec3(0.0);
+  vec3 p = e * 66.0;
+  vec3 ci = floor(p), h = hash33(ci);
+  if (h.x < 0.5 * uStarD) {
+    vec3 sp = ci + 0.25 + 0.5 * hash33(ci + 3.7);
+    float d = length(p - sp);
+    float mag = pow(h.y, 5.0);
+    float sz = 0.1 + 0.13 * mag;
+    float tw = 1.0 - uTwinkle * 0.55 * (0.5 + 0.5 * sin(uTime * (1.1 + 3.0 * h.z) + h.x * 40.0));
+    col += uStarC * mix(vec3(1.0, 0.8, 0.62), vec3(0.78, 0.87, 1.0), h.z) * (0.4 + 2.8 * mag) * exp(-d * d / (sz * sz)) * tw * uStarB;
+  }
+  if (uNebula > 0.0) {                            // a faint river of stars across the sky
+    float bd = dot(e, vec3(0.3, 0.92, 0.25));
+    float band = exp(-bd * bd / 0.035);
+    if (band > 0.02) {
+      float n = fbm(vec2(atan(e.z, e.x) * 2.4, bd * 8.0) + 3.0);
+      col += mix(uStarC, uHot, 0.35) * band * smoothstep(0.4, 0.95, n) * 0.2 * uNebula;
+    }
+  }
+  return col;
+}
+float lattice(vec3 e) {                           // straight lines on a far wall, as the bent light sees them
+  vec3 c = vec3(dot(e, uCamR), dot(e, uCamU), dot(e, uCamF));
+  if (c.z < 0.1) return 0.0;
+  vec2 g = c.xy / c.z / uFov;
+  vec2 f = abs(fract(g / 0.15 + 0.5) - 0.5) * 0.15;
+  return max(smoothstep(0.0042, 0.001, f.x), smoothstep(0.0042, 0.001, f.y));
+}
+vec2 lens(vec2 q, vec2 c, float te) {             // a point mass: where the light seen at q really comes from
+  vec2 d = q - c;
+  return q - te * te * d / (dot(d, d) + 0.02 * te * te);
+}
+vec3 jets(vec2 q) {                               // two beams out of the poles: a hot core, a sheath, knots running out
+  vec2 d = (q - uBH) / uScl;
+  float a = abs(d.y), s = sign(d.y);
+  float x = d.x - 0.016 * sin(a * 12.0 - uJet.z * 6.0 * s) * smoothstep(0.2, 0.7, a);
+  float w = 0.006 + 0.032 * a;
+  float body = smoothstep(uJet.x, uJet.x * 0.55, a) * smoothstep(0.13, 0.32, a);
+  float knots = smoothstep(0.35, 1.0, sin(a * 13.0 - uJet.z * 11.0 + s));
+  float core = exp(-x * x / (w * w * 0.12)), sheath = exp(-x * x / (w * w * 1.6));
+  return (mix(uJetC, vec3(1.0), 0.55) * core * (0.5 + 0.9 * knots) + uJetC * sheath * (0.22 + 0.4 * knots)) * body * uJet.y * 1.3;
+}
+vec3 fallers(vec2 q) {
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    if (uTp[i].x <= 0.0) continue;
+    vec2 pa = q - uTh[i].xy, ba = uTh[i].zw - uTh[i].xy;
+    float hh = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-7), 0.0, 1.0);
+    vec2 dv = pa - ba * hh;
+    float w = uTp[i].y * (1.0 - 0.55 * hh);
+    c += mix(vec3(1.0), uStarC, hh) * exp(-dot(dv, dv) / (w * w)) * pow(1.0 - hh, 1.5) * uTp[i].x;
+  }
+  return c * 1.6;
+}
+// The hole itself, at screen point q: stars bent around it, the photon ring, the disk in front and behind.
+// thru: how much of what lies inside its shadow shows here (1 inside the shadow, less where the disk crosses it).
+float SHADOWR() { return 2.598076 / (28.0 * uFov) * uScl.x; }
+vec3 bh(vec2 q, out float thru) {
+  vec2 l = (q - uBH) / uScl;
+  vec2 uv = l / uExtent * 0.5 + 0.5;
+  vec4 hit, sky;
+  thru = 0.0;
+  if (uv.x < 0.002 || uv.y < 0.002 || uv.x > 0.998 || uv.y > 0.998) {   // beyond the map: a straight ray, bent by the weak-field angle
+    vec3 v0 = normalize(uCamF + (l.x * uCamR + l.y * uCamU) * uFov);
+    float b = (length(l) + 1e-4) * 28.0 * uFov;
+    vec3 perp = normalize(l.x * uCamR + l.y * uCamU + vec3(1e-5));
+    sky = vec4(normalize(v0 - perp * 2.0 / b), b);
+    hit = vec4(999.0);
+  } else { hit = texture(uMap0, uv); sky = texture(uMap1, uv); }
+  vec3 col = vec3(0.0);
+  // the shadow is a circle, exactly: a ray is lost if it passes the hole closer than b = 3 sqrt 3 / 2
+  float lf = length(l) * uFov, bimp = 28.0 * lf / sqrt(1.0 + lf * lf);
+  const float BCRIT = 2.598076;
+  thru = 1.0 - smoothstep(BCRIT - 0.012, BCRIT + 0.012, bimp);
+  if (sky.w > 1.2) {
+    vec3 e = normalize(sky.xyz);
+    col = stars(e);
+    if (uLat > 0.0) col += mix(uHot, uStarC, 0.5) * lattice(e) * uLat * 0.2;
+  }
+  float ring = exp(-sqrt(0.68 * max(bimp - BCRIT, 0.0)) / 0.1);           // light that went round the hole on its way to you
+  col += mix(uCore, uCold, 0.3) * ring * uRing * 0.6 * (1.0 + 1.5 * uFlare.x);
+  col *= 1.0 - thru;
+  if (hit.z < 500.0) { vec4 d = disk(hit.zw); col = col * (1.0 - d.a) + d.rgb; thru *= 1.0 - d.a; }
+  if (hit.x < 500.0) { vec4 d = disk(hit.xy); col = col * (1.0 - d.a) + d.rgb; thru *= 1.0 - d.a; }
+  return col;
+}
+// The other side: out of a white hole into a negative universe. The sky pale, the stars dark, the hole
+// blazing, matter thrown outward in dark streaks.
+float rays(vec2 p, float speed, float dens, float seed) {
+  vec2 d = p - uBH; float r = length(d) + 1e-4, a = atan(d.y, d.x);
+  const float bins = 220.0;
+  float fb = (a / TAU + 0.5) * bins, b = floor(fb);
+  float h = hash12(vec2(b, seed));
+  if (h > dens) return 0.0;
+  float rs = SHADOWR() * 1.02;
+  float pos = fract(h * 13.0 + uTime * speed * (0.6 + h));
+  float head = rs + pos * 2.4, len = 0.04 + 0.4 * pos * pos;
+  return step(head - len, r) * step(r, head) * smoothstep(head - len, head, r) * (1.0 - smoothstep(0.3, 0.5, abs(fract(fb) - 0.5)));
+}
+// What it throws out: gas pouring away along curling spiral arms, and fine grains streaming with it.
+float ejecta(vec2 p) {
+  vec2 d = p - uBH; float r = length(d) + 1e-4, rs = SHADOWR();
+  if (r < rs) return 0.0;
+  float lr = log(r / rs), a = atan(d.y, d.x) - 0.85 * lr * uSpinSign;
+  vec3 q = vec3(cos(a) * 1.6, sin(a) * 1.6, lr * 2.2 - uTime * 0.32);
+  float f = n3(q) * 0.6 + n3(q * vec3(2.1, 2.1, 2.6) + 4.0) * 0.3 + n3(q * vec3(4.5, 4.5, 5.5) + 9.0) * 0.1;
+  float fil = smoothstep(0.45, 0.76, f) * (0.6 + 0.5 * n3(q * vec3(6.0, 6.0, 3.0) + 2.0));
+  float u = fract(a / TAU) * 64.0, v = lr * 14.0 - uTime * 1.6;
+  vec2 g = vec2(u, v), id = floor(g), fr = fract(g) - 0.5;
+  float h = hash12(id);
+  fr.x += (hash12(id + 3.7) - 0.5) * 0.5;
+  float grain = step(0.86, h) * (1.0 - smoothstep(0.0, 0.18, length(fr * vec2(1.0, 0.3))));        // drawn out along their way
+  return (fil * 1.05 + grain * 0.75) * smoothstep(0.0, 0.25, lr) * exp(-lr * 0.5);
+}
+vec3 otherSide(vec3 col, vec2 p, float thru) {
+  vec3 neg = (vec3(0.9) - min(col, vec3(1.0)) * 0.9) * vec3(0.42, 0.46, 0.58);
+  vec2 d = p - uBH; float r = length(d);
+  float rs = SHADOWR();
+  float pulse = 0.9 + 0.1 * sin(uTime * 3.0);
+  neg += vec3(1.0, 0.97, 0.92) * 0.9 * pulse * exp(-max(r - rs, 0.0) / (0.04 + 0.05 * rs));
+  neg = mix(neg, vec3(1.5), thru);                                          // the white hole
+  float ej = ejecta(p);
+  float bt = uWH.w;                                                        // a burst: a thick ring thrown out
+  if (bt < 2.5) ej += exp(-pow((r - rs - bt * 1.4) / 0.05, 2.0)) * (1.0 - bt / 2.5) * 1.4;
+  neg = mix(neg, vec3(0.05, 0.05, 0.09), clamp(ej, 0.0, 0.85));
+  return neg;
+}
+void prep(vec2 p0, vec2 cu) {}
+vec3 world(vec2 p) {
+  if (uWH.y > 0.5 && uWH.y < 1.5) return vec3(1.4);                      // impact frame: white
+  vec2 q = p;
+  if (uGW.x > 0.0) {                              // gravitational waves: space itself stretched in a two-armed spiral
+    vec2 d = q - uCOM; float r = length(d) + 1e-4;
+    float th = atan(d.y, d.x);
+    q += d / r * uGW.x * cos(2.0 * (th - uGW.y) + 2.0 * uGW.z * r / uGW.w) * smoothstep(0.02, 0.3, r) / (0.35 + r);
+  }
+  if (uRip.w > 0.0) {                             // the merger's ring of a wave
+    vec2 d = q - uRip.xy; float r = length(d) + 1e-4;
+    float x = (r - uRip.z) / 0.08;
+    q -= d / r * uRip.w * x * exp(-x * x);
+  }
+  vec3 add = vec3(0.0);
+  float hole2 = 0.0;
+  if (uB2.z > 0.0) {
+    vec2 d = q - uB2.xy; float r = length(d);
+    hole2 = 1.0 - smoothstep(uB2.z * 0.97, uB2.z, r);
+    add += mix(uCore, uCold, 0.3) * exp(-pow((r - uB2.z * 1.04) / (0.0025 + uB2.z * 0.025), 2.0)) * uB2Ring * 0.45;
+    q = lens(q, uB2.xy, uB2.w);
+  }
+  if (uCurE > 0.0) q = lens(q, uCursor, uCurE);
+  float thru;
+  vec3 col = bh(q, thru);
+  if (uJet.y > 0.0) col += jets(p);
+  col += fallers(p);
+  col = mix(col, vec3(0.0), hole2) + add;
+  if (uPlunge > 0.0) col += uStarC * rays(p, 2.2, 0.6, 11.0) * uPlunge * 1.4;   // falling in: the stars rush past
+  if (uWH.y > 1.5 && uWH.y < 2.5) {                                          // impact frame: black, the horizon a white ring
+    float r = length(p - uBH), rs = SHADOWR();
+    return vec3(1.3) * (exp(-pow((r - rs) / 0.012, 2.0)) + rays(p, 0.0, 0.4, 5.0) * smoothstep(rs, rs + 0.3, r));
+  }
+  if (uWH.x > 0.0) col = mix(col, otherSide(col, p, thru), uWH.x);
+  if (uWH.y > 2.5) col = vec3(1.2) - col * 1.1;                              // impact frame: negative
+  return col;
+}
+vec3 post(vec3 col, vec2 p0) { return col; }
+`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Small vector helpers
+// ─────────────────────────────────────────────────────────────────────────────
+const v3 = { sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  mul: (a, s) => [a[0] * s, a[1] * s, a[2] * s], cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  norm: a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; } };
+const bez = (a, c, b, u) => [(1 - u) * (1 - u) * a[0] + 2 * (1 - u) * u * c[0] + u * u * b[0], (1 - u) * (1 - u) * a[1] + 2 * (1 - u) * u * c[1] + u * u * b[1]];
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  State
+// ─────────────────────────────────────────────────────────────────────────────
+let C = null, st = null;                       // GW.cfg and GW.st, once started
+let lensProg, lensU, map0, map1, mapFbo, mapKey = '';
+const map = { w: 1, h: 1, ex: 1, ey: 1 };
+let cam = null;
+const E = {
+  zoom: 1, zoomT: 1, grow: 1, growT: 1, bh: [0, 0], scl: [1, 1],
+  col: null, tde: [], queue: [], jetT0: -99, flare: 0, flash: 0, fed: 0, nextAuto: 0, drift: 0,
+  ult: null, curE: 0, ripT0: -99, rip: [0, 0, 0, 0], gw: [0, 0, 0, 1], lat: 0, b2: [0, 0, 0, 0], b2ring: 0, com: [0, 0], deformT0: -99,
+  home: [0, 0], homeV: [0, 0], grab: false, az: 0, azV: 0, el: 0, elV: 0, lastDrag: null, lensLo: false, lensEl: null, lensStill: 0,
+  dimState: 'out', diveZ: 1, wh: 0, whK: 0, plunge: null, plungeK: 0, impact: 0, burstT: -99, emergeT: -99,
+};
+const TH = new Float32Array(16), TP = new Float32Array(16), TD = new Float32Array(16), TW = new Float32Array(16);
+
+const elDeg = () => clamp(90 - C.tilt + E.el, -86, 86);
+function camera() {                                // looking at the hole from elevation el (0 = the disk edge-on, 90 = from above)
+  const el = elDeg() * Math.PI / 180, s = Math.sin(el), c = Math.cos(el);
+  return { pos: [0, D_CAM * s, -D_CAM * c], f: [0, -s, c], up: [0, c, s], right: [1, 0, 0] };
+}
+const scale = () => C.size * E.zoom * E.grow * E.diveZ;
+function project(X) {                              // a point in the hole's frame, to the screen, without bending
+  const v = v3.sub(X, cam.pos), c = v3.dot(v, cam.f), s = scale();
+  return [E.bh[0] + v3.dot(v, cam.right) / c / FOV * s * E.scl[0], E.bh[1] + v3.dot(v, cam.up) / c / FOV * s * E.scl[1]];
+}
+const diskPt = (r, ph) => [r * Math.cos(ph), 0, r * Math.sin(ph)];
+const spinSign = () => C.reverse ? -1 : 1;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  The lens map
+// ─────────────────────────────────────────────────────────────────────────────
+function buildLens() {
+  const gl = GW.gl, g = GW.grid, view = GW.view;
+  if (!gl || !view) return;
+  cam = camera();
+  const asp = view.aspect;
+  map.ex = (asp + 0.4) / C.size * 1.04; map.ey = 1.4 / C.size * 1.04;
+  const q = E.lensLo ? 0.42 : 1;                   // while it is being turned the light map is drawn coarser
+  map.w = clamp(Math.round(g.cols * 1.05 * map.ex * C.size / asp * q), 160, 1500);
+  map.h = clamp(Math.round(map.w * map.ey / map.ex), 100, 1200);
+  const key = [map.w, map.h, Math.round(elDeg() * 4), C.size].join();
+  if (key === mapKey) return;
+  mapKey = key;
+  for (const t of [map0, map1]) {
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, map.w, map.h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    GW.texParams(false);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, mapFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, map0, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, map1, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.viewport(0, 0, map.w, map.h);
+  gl.useProgram(lensProg);
+  gl.uniform2f(lensU.uMapSize, map.w, map.h);
+  gl.uniform2f(lensU.uExtent, map.ex, map.ey);
+  gl.uniform3fv(lensU.uCamPos, cam.pos); gl.uniform3fv(lensU.uCamR, cam.right); gl.uniform3fv(lensU.uCamU, cam.up); gl.uniform3fv(lensU.uCamF, cam.f);
+  gl.uniform1f(lensU.uFov, FOV); gl.uniform1f(lensU.uRMax, R_MAX);
+  GW.drawQuad();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  GW.redraw();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Events
+// ─────────────────────────────────────────────────────────────────────────────
+// A star dropped in: it falls toward the hole on screen, joins the disk on its near side, is torn into a
+// stream that winds around the hole (and is seen over the top of it, bent like everything else), then
+// the stream reaches the inner edge and the disk flares.
+function feed(q) {
+  if (E.tde.length >= 4) E.tde.shift();
+  if (!q) { const a = rnd(0, Math.PI * 2), asp = GW.view ? GW.view.aspect : 1.6; q = [Math.cos(a) * asp * 0.95, Math.sin(a) * 0.95]; }
+  const r0 = Math.min(C.diskSize * 0.85, R_MAX - 2), s = spinSign();
+  let best = null;
+  for (let k = 0; k < 64; k++) {                   // the near half of the disk, closest to where the star was dropped
+    const ph = Math.PI + (k + 0.5) / 64 * Math.PI;
+    const P = project(diskPt(r0, ph)), d = Math.hypot(P[0] - q[0], P[1] - q[1]);
+    if (!best || d < best.d) best = { d, ph, P };
+  }
+  const P2 = project(diskPt(r0, best.ph + 0.02 * s));
+  const tx = P2[0] - best.P[0], ty = P2[1] - best.P[1], tl = Math.hypot(tx, ty) || 1;
+  const dist = Math.max(best.d, 0.05);
+  const ctrl = [best.P[0] - tx / tl * dist * 0.7, best.P[1] - ty / tl * dist * 0.7];
+  const T1 = clamp(0.55 + 0.35 * dist, 0.55, 1.4), T2 = 2.3;
+  const ev = { t0: st.time, q0: q.slice(), E: best.P, Cc: ctrl, T1, T2, ph: best.ph, r0, r: r0, flashed: false };
+  E.tde.push(ev);
+  E.nextAuto = st.time + nextAutoGap();
+  Snd.feed(ev);
+}
+function nextAutoGap() { return C.autoFeed > 0 ? C.autoFeed * rnd(0.7, 1.3) : 1e9; }
+function stepTde(dt) {
+  for (const ev of E.tde) {
+    const t = st.time - ev.t0;
+    if (t >= ev.T1) {
+      const u = clamp((t - ev.T1) / ev.T2, 0, 1);
+      ev.r = ev.r0 + (RIN * 0.96 - ev.r0) * Math.pow(u, 1.7);
+      ev.ph += spinSign() * 1.7 * Math.pow(ev.r0 / ev.r, 1.5) * dt;
+      if (u >= 1 && !ev.flashed) {
+        ev.flashed = true;
+        E.flash = 1; E.flare += 1.3; E.fed++;
+      }
+    }
+  }
+  E.tde = E.tde.filter(ev => st.time - ev.t0 < ev.T1 + ev.T2 + 0.45);
+  for (let i = 0; i < 4; i++) {
+    const ev = E.tde[i];
+    TP[i * 4] = 0; TD[i * 4 + 3] = 0;
+    if (!ev) continue;
+    const t = st.time - ev.t0;
+    if (t < ev.T1 + 0.18) {                        // on screen, falling, drawn out along its path
+      const u = Math.pow(clamp(t / ev.T1, 0, 1), 1.45);
+      const head = bez(ev.q0, ev.Cc, ev.E, u), tail = bez(ev.q0, ev.Cc, ev.E, Math.max(0, u - 0.1 - 0.22 * u));
+      TH.set([head[0], head[1], tail[0], tail[1]], i * 4);
+      TP[i * 4] = smooth(0, 0.12, t) * (1.1 + 0.7 * u) * (1 - smooth(ev.T1, ev.T1 + 0.18, t));
+      TP[i * 4 + 1] = 0.016 * scale() * (1 - 0.35 * u);
+    }
+    if (t >= ev.T1) {                              // in the disk: a stream, longer and wider as it winds in
+      const u = clamp((t - ev.T1) / ev.T2, 0, 1);
+      TD.set([ev.ph, 0.15 + 4.2 * Math.pow(u, 0.8), ev.r, 1.25 * smooth(0, 0.15, t - ev.T1) * (1 - smooth(ev.T2, ev.T2 + 0.35, t - ev.T1))], i * 4);
+      TW.set([0.18 + 0.5 * u, 0.45 + 0.4 * u, 0, 0], i * 4);
+    }
+  }
+}
+function jets() { E.jetT0 = st.time; Snd.jets(); }
+function starfall() {
+  const n = 5, a0 = rnd(0, Math.PI * 2), asp = GW.view ? GW.view.aspect : 1.6;
+  for (let k = 0; k < n; k++) {
+    const a = a0 + k * 2.4 + rnd(-0.3, 0.3);
+    E.queue.push({ t: st.time + k * 0.42, q: [Math.cos(a) * asp * rnd(0.55, 0.95), Math.sin(a) * rnd(0.55, 0.95)] });
+  }
+}
+function nextTheme() {
+  const keys = Object.keys(S.THEMES), i = keys.indexOf(C.theme);
+  GW.set({ theme: keys[(i + 1) % keys.length] });
+  Snd.chime();
+}
+
+// The merger. A second, lighter hole forms at the cursor (hold to grow it), falls into orbit around the
+// first and spirals in, faster and closer, shaking space in a two-armed wave that runs through the text;
+// spacetime shows itself as a lattice of type, bent into both wells. They merge in a flash, the new hole
+// rings like a struck bell, and one ring of a wave passes through every character on the screen.
+const ULT = { form: 0.7, T: 8.5, k: 0.5, w0: 0.85 };
+function holeR2() { return SHADOW * Q2 * C.size * E.zoom; }
+function ultimate(from) {
+  if (E.ult && E.ult.phase !== 'form') return;
+  if (E.dimState !== 'out') return;
+  let p = st.cursorOn ? st.cursor.slice() : [E.home[0] - 0.9 * (GW.view ? GW.view.aspect : 1.6) * 0.6, E.home[1] + 0.55];
+  if (Math.hypot(p[0] - E.home[0], p[1] - E.home[1]) < 0.45) p = [E.home[0] + (p[0] >= E.home[0] ? 0.7 : -0.7), E.home[1] + 0.35];
+  const o = [p[0] - E.home[0], (p[1] - E.home[1]) / ULT.k];      // the orbit is a circle seen at a slant
+  const s0 = clamp(Math.hypot(o[0], o[1]), 0.55, 1.6);
+  const formed = from === 'hold' ? 1 : 0;
+  E.ult = { phase: 'inspiral', t0: st.time, s0, s: s0, ph: Math.atan2(o[1], o[0]), f: formed, sM: SHADOW * C.size * (1 + Q2) * 0.85 / (1 + WOB) };
+  Snd.merger(ULT.T);
+}
+function stepUlt(dt) {
+  const u = E.ult;
+  E.b2 = [0, 0, 0, 0]; E.gw[0] = 0; E.b2ring = 0;
+  let lat = 0, rel = [0, 0];
+  if (st.holding && !u) {                          // the cursor's mass grows into a hole of its own
+    const f = st.hold;
+    const R = holeR2() * f;
+    E.b2 = [st.cursor[0], st.cursor[1], R, R * 1.8];
+    E.b2ring = f;
+  }
+  if (u && u.phase === 'inspiral') {
+    const t = st.time - u.t0;
+    u.f = Math.min(1, u.f + dt / ULT.form);
+    const tau = Math.min(t, ULT.T);
+    u.s = u.sM + (u.s0 - u.sM) * Math.pow(Math.max(0, 1 - tau / ULT.T), 0.25);
+    const w = ULT.w0 * Math.pow(u.s0 / u.s, 1.5);
+    u.ph += w * dt;
+    rel = [u.s * Math.cos(u.ph), u.s * Math.sin(u.ph) * ULT.k];
+    const R = holeR2() * u.f;
+    E.b2 = [E.home[0] + rel[0], E.home[1] + rel[1], R, R * 1.8];
+    E.b2ring = u.f;
+    E.gw = [0.011 * Math.pow(u.s0 / u.s, 1.15) * smooth(0, 1.5, t), u.ph, w, 1.15];
+    lat = smooth(0.3, 2.2, t);
+    if (t >= ULT.T) {                              // merger
+      u.phase = 'ring'; u.t0 = st.time;
+      E.growT = 1.22; E.deformT0 = st.time; E.ripT0 = st.time;
+      E.flash = 1.4; E.flare += 2.6;
+      rel = [0, 0];
+    }
+  }
+  if (u && u.phase === 'ring') {
+    const t = st.time - u.t0;
+    E.gw = [0.05 * Math.exp(-t / 0.35), u.ph + 9 * t, 9, 1.15];
+    lat = 1 - smooth(2.5, 6.0, t);
+    if (t > 7) { E.ult = null; E.growT = 1; }
+  }
+  E.lat += (lat - E.lat) * Math.min(1, dt * 6);
+  const target = [E.home[0] - WOB * rel[0], E.home[1] - WOB * rel[1]];
+  E.bh[0] += (target[0] - E.bh[0]) * Math.min(1, dt * 12);
+  E.bh[1] += (target[1] - E.bh[1]) * Math.min(1, dt * 12);
+  // ring-down: the new horizon wobbles like a struck bell, then settles
+  const td = st.time - E.deformT0, def = td < 4 ? 0.13 * Math.exp(-td / 0.6) * Math.cos(2 * Math.PI * 1.7 * td) : 0;
+  E.scl = [1 + def, 1 - def];
+  // the merger's wave: one ring, out through everything
+  const tr = st.time - E.ripT0;
+  if (tr < 3.2) {
+    const R = 0.15 + 1.55 * tr, k = Math.exp(-tr / 1.6);
+    E.rip = [E.home[0], E.home[1], R, 0.045 * k];
+    st.riffle = [E.home[0], E.home[1], R, 0.09 * k * smooth(0, 0.1, tr)];
+    st.wave = [E.home[0], E.home[1], R, 0.03 * k];
+  } else if (st.time - E.emergeT > 2.2) { E.rip[3] = 0; st.riffle = [0, 0, 0, 0]; st.wave = [0, 0, 0, 0]; }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Hold and drag: turn the black hole like a globe. Sideways spins it about its axis (the disk and the stars
+//  behind it go round); up and down tips it, from the disk edge-on to looking down on it or up from under.
+//  Let go and it keeps turning a little and slows.
+// ─────────────────────────────────────────────────────────────────────────────
+function stepTurn(dt) {
+  if (!E.grab) {
+    E.az += E.azV * dt; E.el += E.elV * dt;
+    const k = Math.exp(-dt * 1.4); E.azV *= k; E.elV *= k;
+  }
+  const lo = -86 - (90 - C.tilt), hi = 86 - (90 - C.tilt);
+  if (E.el < lo || E.el > hi) { E.el = clamp(E.el, lo, hi); E.elV = 0; }
+  const turning = E.grab || Math.abs(E.elV) > 0.8;
+  const el = elDeg();
+  if (E.lensEl == null || Math.abs(el - E.lensEl) > 0.25) {
+    E.lensLo = turning; E.lensEl = el; E.lensStill = 0; buildLens();
+  } else if (E.lensLo && !turning) {
+    E.lensStill += dt;
+    if (E.lensStill > 0.25) { E.lensLo = false; buildLens(); }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Middle-click: through to the other side. You plunge into the shadow, the stars rushing past; three impact
+//  frames; and you are out of a white hole in a negative universe, everything it ever took thrown back out.
+//  Middle-click again and you plunge into the white hole and come home the same way. Under a second and a half.
+// ─────────────────────────────────────────────────────────────────────────────
+const PL = { fall: 0.55, f: 0.06 };
+function toggleDim() {
+  if (E.ult || E.plunge) return;
+  E.plunge = { t0: st.time, to: E.wh ? 0 : 1 };
+  E.tde = []; E.queue = []; E.grab = false;
+  Snd.plunge(!E.wh);
+}
+function stepNest(dt) {
+  const t = st.time;
+  E.diveZ = 1; E.plungeK = 0; E.impact = 0;
+  const pl = E.plunge;
+  if (pl) {
+    const a = t - pl.t0;
+    if (a < PL.fall) { const k = a / PL.fall; E.diveZ = Math.exp(3.4 * k * k); E.plungeK = smooth(0.05, 0.4, a); }
+    else {
+      const b = a - PL.fall;
+      if (!pl.crossed) { pl.crossed = true; E.wh = pl.to; E.dimState = E.wh ? 'in' : 'out'; E.emergeT = t + 3 * PL.f; E.flash = 0.8; }
+      E.impact = b < PL.f ? 1 : b < 2 * PL.f ? 2 : b < 3 * PL.f ? 3 : 0;
+      E.diveZ = 1 + 0.25 * Math.exp(-b * 6);
+      if (b > 0.5) E.plunge = null;
+    }
+  }
+  E.whK += ((E.wh ? 1 : 0) - E.whK) * Math.min(1, dt * 30);
+  const te = t - E.emergeT;                           // out the other side: the letters turn over as the world lands
+  if (te > 0 && te < 1.6) { const R = 0.1 + 2.4 * te, kk = Math.exp(-te / 0.9); st.riffle = [0, 0, R, 0.14 * kk]; st.wave = [0, 0, R, 0.04 * kk]; }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Sound: a deep-space drone, slow glass chords, and the events. One-shots are rendered
+//  sample by sample before they are heard and played straight to the master.
+// ─────────────────────────────────────────────────────────────────────────────
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+const CHORDS = [                                   // D minor, slow: held, pretty, a little wrong
+  [50, 57, 60, 64, 65], [46, 53, 57, 62, 64], [43, 50, 53, 57, 58], [45, 52, 57, 62, 64],
+  [41, 48, 52, 57, 60], [50, 53, 57, 64, 69], [46, 50, 57, 60, 65], [45, 49, 52, 57, 64],
+];
+const SPARK = [74, 77, 79, 81, 84, 86, 89];
+const Snd = {
+  ctx: null, master: null, bus: null, verb: null, paused: false, drone: null, chordT: 0, ci: 0, timer: 0, holdNodes: null,
+  init() {
+    if (this.ctx) return true;
+    if (GW.HOST && GW.HOST.noAudio) return false;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    try { this.ctx = new AC({ latencyHint: 'playback' }); } catch (e) { try { this.ctx = new AC(); } catch (e2) { return false; } }
+    const c = this.ctx;
+    if (this.paused) c.suspend().catch(() => {});        // created while muted or paused: stay silent
+    this.master = c.createGain(); this.master.gain.value = 0;
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -14; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.3;
+    this.master.connect(comp); comp.connect(c.destination);
+    this.bus = c.createGain(); this.bus.connect(this.master);
+    this.verb = c.createConvolver(); this.verb.buffer = this.impulse(5.5, 2.4);
+    const vg = c.createGain(); vg.gain.value = 0.8; this.verb.connect(vg); vg.connect(this.master);
+    return true;
+  },
+  impulse(sec, decay) {
+    const c = this.ctx, n = Math.floor(c.sampleRate * sec), b = c.createBuffer(2, n, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); let lp = 0; for (let i = 0; i < n; i++) { lp += 0.35 * ((Math.random() * 2 - 1) - lp); d[i] = lp * Math.pow(1 - i / n, decay); } }
+    return b;
+  },
+  get live() { return !!(this.ctx && C.sound && this.ctx.state === 'running' && !this.paused); },
+  ok(k) { return this.live && C[k] !== false; },
+  apply() {
+    if (!C.sound) { if (this.ctx) { this.fade(0); this.stopBed(); } return; }
+    if (!this.init()) return;
+    this.resume();
+    this.fade(C.volume);
+    if (C.ambience) this.startDrone(); else this.stopDrone();
+    if (C.music) this.startMusic(); else this.stopMusic();
+  },
+  resume() { if (this.ctx && this.ctx.state !== 'running' && !this.paused) { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } },
+  unlock() { if (C.sound) this.apply(); },
+  pause(on) {
+    this.paused = on;
+    if (!this.ctx) return;
+    if (on) { const p = this.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } else if (C.sound) this.resume();
+  },
+  fade(v) { if (this.master) this.master.gain.setTargetAtTime(v * 0.85, this.ctx.currentTime, 0.12); },
+  T(d) { return this.ctx.currentTime + 0.02 + (d || 0); },
+  send(node, dry, wet) {
+    if (dry > 0) { const g = this.ctx.createGain(); g.gain.value = dry; node.connect(g); g.connect(this.bus); }
+    if (wet > 0) { const g = this.ctx.createGain(); g.gain.value = wet; node.connect(g); g.connect(this.verb); }
+  },
+  // The drone: a low fifth that breathes, with a slow beat in it, and an octave above it for small speakers.
+  startDrone() {
+    if (this.drone || !this.ctx) return;
+    const c = this.ctx, out = c.createGain(); out.gain.value = 0;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; lp.Q.value = 0.4;
+    out.connect(lp); this.send(lp, 1, 0.35);
+    const oscs = [];
+    for (const [f, g] of [[36.71, 0.32], [36.83, 0.26], [55.0, 0.22], [55.13, 0.18], [73.42, 0.16], [110.0, 0.07], [146.83, 0.05], [147.1, 0.04]]) {
+      const o = c.createOscillator(); o.frequency.value = f; const gg = c.createGain(); gg.gain.value = g;
+      o.connect(gg); gg.connect(out); o.start(); oscs.push(o);
+    }
+    const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = 0.045; lg.gain.value = 0.035;
+    lfo.connect(lg); lg.connect(out.gain); lfo.start(); oscs.push(lfo);
+    out.gain.setTargetAtTime(0.07, c.currentTime, 2.5);
+    this.drone = { out, oscs };
+  },
+  stopDrone() {
+    if (!this.drone) return;
+    const d = this.drone, t = this.ctx.currentTime;
+    d.out.gain.setTargetAtTime(0, t, 0.6);
+    setTimeout(() => d.oscs.forEach(o => { try { o.stop(); } catch (e) { /* stopped */ } }), 4000);
+    this.drone = null;
+  },
+  startMusic() {
+    if (this.timer || !this.ctx) return;
+    this.chordT = this.ctx.currentTime + 1.5;
+    this.timer = setInterval(() => this.tick(), 400);
+  },
+  stopMusic() { clearInterval(this.timer); this.timer = 0; },
+  stopBed() { this.stopDrone(); this.stopMusic(); },
+  tick() {
+    if (!this.live || !C.music) return;
+    if (this.ctx.currentTime < this.chordT - 0.6) return;
+    const t = Math.max(this.chordT, this.ctx.currentTime + 0.05);
+    const ch = CHORDS[this.ci++ % CHORDS.length];
+    ch.forEach((m, i) => this.glass(mtof(m), t + i * 0.09 + Math.random() * 0.05, 7.5, 0.024 * (i === 0 ? 1.2 : 1), (i / (ch.length - 1)) * 1.2 - 0.6, 1.6));
+    const sp = 1 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < sp; k++) this.ping(mtof(SPARK[Math.floor(Math.random() * SPARK.length)]), t + 1.5 + Math.random() * 6, 0.016, Math.random() * 1.6 - 0.8);
+    this.chordT = t + 9 + Math.random() * 5;
+  },
+  glass(f, t, dur, g, pan, att) {                 // a held glass tone: harmonic partials, the high ones fading first
+    const c = this.ctx, env = c.createGain(), p = c.createStereoPanner();
+    p.pan.value = clamp(pan, -1, 1); env.connect(p); this.send(p, 0.55, 0.9);
+    env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(g, t + att); env.gain.setTargetAtTime(0, t + att + dur * 0.25, dur * 0.3);
+    [[1, 1], [2, 0.32], [3, 0.11], [4, 0.04]].forEach(([k, a], j) => {
+      const o = c.createOscillator(); o.frequency.value = f * k * (1 + (j ? 0.0007 * j : 0));
+      const gg = c.createGain(); gg.gain.value = a; gg.gain.setTargetAtTime(a * 0.3, t + att, dur * 0.18 / k);
+      o.connect(gg); gg.connect(env); o.start(t); o.stop(t + att + dur * 1.6);
+    });
+  },
+  ping(f, t, g, pan) {
+    const c = this.ctx, env = c.createGain(), p = c.createStereoPanner();
+    p.pan.value = clamp(pan, -1, 1); env.connect(p); this.send(p, 0.4, 1.1);
+    env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(g, t + 0.006); env.gain.setTargetAtTime(0, t + 0.01, 0.55);
+    [[1, 1], [2.0, 0.25], [3.0, 0.08]].forEach(([k, a]) => {
+      const o = c.createOscillator(); o.frequency.value = f * k; const gg = c.createGain(); gg.gain.value = a;
+      o.connect(gg); gg.connect(env); o.start(t); o.stop(t + 4);
+    });
+  },
+  // Sample-rendered one-shots.
+  pcm(dur) { const sr = this.ctx.sampleRate, n = Math.ceil(dur * sr); return { sr, n, L: new Float32Array(n), R: new Float32Array(n) }; },
+  mode(b, t0, f, amp, tau, pan = 0, bend = 0, bendT = 0.03, att = 0.0025) {
+    const sr = b.sr, i0 = Math.round(t0 * sr), n = Math.min(b.n - i0, Math.ceil(tau * 6 * sr));
+    if (i0 < 0 || n <= 0) return;
+    const gl = amp * Math.cos((pan + 1) * Math.PI / 4), gr = amp * Math.sin((pan + 1) * Math.PI / 4), L = b.L, R = b.R;
+    const dec = Math.exp(-1 / (tau * sr)), bd = Math.exp(-1 / (bendT * sr)), w = 2 * Math.PI * f / sr, aN = Math.max(1, att * sr);
+    let ph = 0, e = 1, be = bend, i = 0;
+    for (; i < n && be > 1e-4; i++) { const v = Math.sin(ph) * e * Math.min(1, i / aN); ph += w * (1 + be); be *= bd; e *= dec; L[i0 + i] += v * gl; R[i0 + i] += v * gr; }
+    const c2 = 2 * Math.cos(w); let s0 = Math.sin(ph - w), s1 = Math.sin(ph);
+    for (; i < n; i++) { const v = s1 * e * (i < aN ? i / aN : 1), s2 = c2 * s1 - s0; s0 = s1; s1 = s2; e *= dec; L[i0 + i] += v * gl; R[i0 + i] += v * gr; }
+  },
+  bell(b, t0, f, amp, tau, pan) { this.mode(b, t0, f, amp, tau, pan); this.mode(b, t0, f * 2, amp * 0.3, tau * 0.5, pan); this.mode(b, t0, f * 3, amp * 0.1, tau * 0.25, pan); },
+  burst(b, t0, o) {
+    const sr = b.sr, i0 = Math.round(t0 * sr), n = Math.min(b.n - i0, Math.ceil((o.d || o.tau * 7) * sr));
+    if (i0 < 0 || n <= 0) return;
+    const pan = o.pan || 0, gl = o.g * Math.cos((pan + 1) * Math.PI / 4), gr = o.g * Math.sin((pan + 1) * Math.PI / 4);
+    const dec = Math.exp(-1 / (o.tau * sr)), att = o.a ? Math.exp(-1 / (o.a * sr)) : 0;
+    const lp0 = Math.min(o.lp || sr * 0.45, sr * 0.45), lp1 = Math.min(o.lp2 || lp0, sr * 0.45);
+    let e = 1, ea = 1, y1 = 0, y2 = 0, al = 0;
+    for (let i = 0; i < n; i++) {
+      if ((i & 15) === 0) al = 1 - Math.exp(-2 * Math.PI * lp0 * Math.pow(lp1 / lp0, i / n) / sr);
+      y1 += al * ((Math.random() * 2 - 1) - y1); y2 += al * (y1 - y2);
+      const v = y2 * e * (1 - ea); e *= dec; ea *= att;
+      b.L[i0 + i] += v * gl; b.R[i0 + i] += v * gr;
+    }
+  },
+  drive(b, k, peak) {
+    let m = 1e-6; for (let i = 0; i < b.n; i++) { const v = Math.abs(b.L[i]); if (v > m) m = v; const u = Math.abs(b.R[i]); if (u > m) m = u; }
+    const s = k / m, o = peak / Math.tanh(k);
+    for (let i = 0; i < b.n; i++) { b.L[i] = Math.tanh(b.L[i] * s) * o; b.R[i] = Math.tanh(b.R[i] * s) * o; }
+  },
+  mixIn(b, x, at = 0, g = 1) { const i0 = Math.round(at * b.sr); for (let i = 0; i < x.n && i0 + i < b.n; i++) { b.L[i0 + i] += x.L[i] * g; b.R[i0 + i] += x.R[i] * g; } },
+  play(b, d, g = 1, wet = 0.5) {
+    const c = this.ctx, fN = Math.min(b.n, Math.round(0.4 * b.sr));
+    for (let i = 0; i < fN; i++) { const k = b.n - 1 - i, f = i / fN; b.L[k] *= f; b.R[k] *= f; }
+    const ab = c.createBuffer(2, b.n, b.sr);
+    ab.getChannelData(0).set(b.L); ab.getChannelData(1).set(b.R);
+    const s = c.createBufferSource(); s.buffer = ab;
+    const gn = c.createGain(); gn.gain.value = g; s.connect(gn); gn.connect(this.master);
+    if (wet > 0) { const w = c.createGain(); w.gain.value = wet * g; s.connect(w); w.connect(this.verb); }
+    s.start(this.T(d));
+    return s;
+  },
+  reversedChord(b, tEnd, notes, len, amp, pan) {  // a glass chord played backwards, cut where it lands
+    const x = this.pcm(len);
+    notes.forEach((m, i) => this.bell(x, 0, mtof(m), amp, len * 0.45, pan + (i - 2) * 0.15));
+    const at = Math.round((tEnd - len) * b.sr);
+    for (let i = 0; i < x.n; i++) { const j = x.n - 1 - i, k = at + i; if (k >= 0 && k < b.n) { const f = Math.min(1, i / (0.05 * b.sr)); b.L[k] += x.L[j] * f; b.R[k] += x.R[j] * f; } }
+  },
+  feed(ev) {
+    if (!this.ok('sfx')) return;
+    const T1 = ev.T1, Tf = ev.T1 + ev.T2, b = this.pcm(Tf + 1.9);
+    const pan0 = clamp(ev.q0[0] / 1.6, -0.9, 0.9);
+    const notes = [93, 89, 86, 81, 77, 74, 69];     // falling in: a music-box run, faster as it nears the hole
+    notes.forEach((m, k) => { const u = k / (notes.length - 1); this.bell(b, T1 * Math.pow(u, 0.62), mtof(m), 0.05, 0.42, pan0 * (1 - u)); });
+    for (let k = 0; k < 46; k++) {                  // torn apart: small glass ticks, thicker and faster as the stream winds in
+      const u = Math.pow(k / 46, 0.7), t = T1 + u * ev.T2 * 0.98;
+      this.mode(b, t, rnd(2600, 6200), 0.03 * (0.4 + 0.6 * u), 0.03, Math.sin(k * 1.9) * 0.7);
+    }
+    for (let i = Math.round(T1 * b.sr), e = Math.round(Tf * b.sr); i < e; i++) {   // the stream singing as it whips around
+      const t = i / b.sr, u = (t - T1) / ev.T2, am = 0.5 + 0.5 * Math.sin(2 * Math.PI * (3 + 9 * u * u) * t);
+      const v = (Math.sin(2 * Math.PI * 293.66 * t) + 0.6 * Math.sin(2 * Math.PI * 440 * t)) * 0.018 * u * u * am;
+      b.L[i] += v; b.R[i] += v;
+    }
+    this.reversedChord(b, Tf, [74, 77, 81, 84, 88], 0.5, 0.03, 0);
+    const hit = this.pcm(1.6);                      // the flash: a deep hit, driven so laptops hear it
+    this.mode(hit, 0, 46, 0.6, 0.5, 0, 0.35, 0.05); this.mode(hit, 0, 92, 0.3, 0.3); this.mode(hit, 0, 138, 0.14, 0.2);
+    this.burst(hit, 0, { g: 0.3, tau: 0.25, lp: 1400, lp2: 140 });
+    this.drive(hit, 1.6, 0.45);
+    this.mixIn(b, hit, Tf);
+    this.play(b, 0, 1, 0.45);
+    [74, 77, 81, 84, 88].forEach((m, i) => this.obell(mtof(m), this.T(Tf + 0.01 * i), 0.032, 1.8, (i - 2) * 0.3));
+  },
+  swell(notes, T, g) {                           // a chord climbing out of silence over T seconds, gone the moment T arrives
+    const c = this.ctx, t0 = this.T(), curve = new Float32Array(64);
+    for (let i = 0; i < 64; i++) curve[i] = g * Math.pow(i / 63, 2);
+    notes.forEach((m, k) => {
+      const o = c.createOscillator(), e = c.createGain(), p = c.createStereoPanner();
+      o.frequency.value = mtof(m); p.pan.value = (k / (notes.length - 1)) * 1.0 - 0.5;
+      e.gain.setValueAtTime(0, t0); e.gain.setValueCurveAtTime(curve, t0, T); e.gain.setTargetAtTime(0, t0 + T, 0.008);
+      o.connect(e); e.connect(p); this.send(p, 1, 0.3); o.start(t0); o.stop(t0 + T + 0.2);
+    });
+  },
+  jets() {
+    if (!this.ok('sfx')) return;
+    const b = this.pcm(5);
+    this.burst(b, 0, { g: 0.5, a: 0.18, tau: 1.6, d: 4.8, lp: 220, lp2: 90 });
+    this.burst(b, 0.05, { g: 0.05, a: 0.3, tau: 1.2, d: 4.5, lp: 2400, lp2: 700, pan: -0.3 });
+    for (const [m, a] of [[38, 0.15], [45, 0.11], [50, 0.075]]) this.mode(b, 0, mtof(m), a, 1.9, 0, 0, 0.03, 0.35);
+    [81, 88, 93].forEach((m, i) => this.bell(b, 0.12 + i * 0.07, mtof(m), 0.022, 1.4, i - 1));
+    this.drive(b, 1.2, 0.5);
+    this.play(b, 0, 1, 0.5);
+  },
+  chime() {
+    if (!this.ok('sfx')) return;
+    const b = this.pcm(3), ch = CHORDS[Math.floor(Math.random() * CHORDS.length)];
+    ch.slice(2).forEach((m, i) => this.bell(b, i * 0.11, mtof(m + 12), 0.045, 1.1, (i - 1) * 0.5));
+    this.play(b, 0, 1, 0.6);
+  },
+  holdStart() {                                    // the cursor's mass growing: a low chord swelling up from nothing
+    if (!this.ok('sfx') || this.holdNodes) return;
+    const c = this.ctx, t = this.T(), out = c.createGain();
+    out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.11, t + 1.3);
+    this.send(out, 1, 0.5);
+    const oscs = [38, 45, 50, 57].map((m, i) => { const o = c.createOscillator(); o.type = i < 2 ? 'sine' : 'triangle'; o.frequency.value = mtof(m); const g = c.createGain(); g.gain.value = [0.5, 0.35, 0.18, 0.08][i]; o.connect(g); g.connect(out); o.start(t); return o; });
+    this.holdNodes = { out, oscs };
+  },
+  holdEnd() {
+    if (!this.holdNodes) return;
+    const h = this.holdNodes, t = this.ctx.currentTime;
+    h.out.gain.cancelScheduledValues(t); h.out.gain.setValueAtTime(h.out.gain.value, t); h.out.gain.setTargetAtTime(0, t, 0.25);
+    setTimeout(() => h.oscs.forEach(o => { try { o.stop(); } catch (e) { /* stopped */ } }), 1500);
+    this.holdNodes = null;
+  },
+  // The merger: the chirp two black holes really make as they spiral in (frequency rising as (1 - t/T)^(-3/8)),
+  // a chord climbing under it, then the hit, the new hole ringing down, and a long glass chord.
+  plunge(out) {                                    // falling in: a chord drawn in, rising; the crossing: a hit and bells
+    if (!this.ok('sfx')) return;
+    const T = PL.fall, b = this.pcm(T + 4);
+    this.reversedChord(b, T, out ? [38, 45, 50, 57, 62] : [50, 57, 62, 65, 69], T + 0.1, 0.04, 0);
+    this.mode(b, 0.0, 55, 0.12, T, 0, 1.0, T);
+    this.mode(b, T, out ? 36 : 41, 0.28, 1.6, 0, 0.5, 0.06);
+    this.burst(b, T, { g: 0.2, a: 0.003, tau: 0.3, lp: 2200, lp2: 120 });
+    (out ? [62, 66, 69, 74, 78, 81] : [50, 53, 57, 62, 65]).forEach((m, i) => this.bell(b, T + 0.02 + i * 0.035, mtof(m), 0.035, 2.4, (i / 5 - 0.5) * 1.4));
+    this.drive(b, 1.3, 0.34);
+    this.play(b, 0, 1, 0.7);
+  },
+  merger(T) {
+    this.holdEnd();
+    if (!this.ok('sfx')) return;
+    this.chirp(T);
+    this.swell([50, 57, 60, 64, 65, 69], T, 0.022);
+    const P = 0.8, b = this.pcm(P + 4.6);           // samples only around the hit: from the reversed chord to the end of the ring-down
+    this.reversedChord(b, P, [62, 65, 69, 72, 76], 0.8, 0.045, 0);
+    const hit = this.pcm(3);
+    this.mode(hit, 0, 38, 0.8, 0.9, 0, 0.45, 0.07); this.mode(hit, 0, 57, 0.4, 0.6); this.mode(hit, 0, 76, 0.25, 0.4); this.mode(hit, 0, 114, 0.12, 0.3);
+    this.burst(hit, 0, { g: 0.45, tau: 0.45, lp: 1800, lp2: 100 });
+    this.drive(hit, 1.8, 0.55);
+    this.mixIn(b, hit, P);
+    this.mode(b, P + 0.05, 196, 0.1, 1.3, -0.2); this.mode(b, P + 0.05, 199.2, 0.08, 1.3, 0.2); this.mode(b, P + 0.05, 392, 0.05, 0.7);   // ring-down
+    this.play(b, T - P, 1, 0.55);
+    [50, 57, 62, 65, 69, 74, 76].forEach((m, i) => this.obell(mtof(m), this.T(T + 0.25 + i * 0.13), 0.04, 3.2, (i - 3) * 0.25));
+  },
+  chirp(T) {                                       // the inspiral, from oscillators following the chirp on a curve
+    const c = this.ctx, t0 = this.T(), N = 400, fc = new Float32Array(N), ac = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const t = i / (N - 1) * T, f = Math.min(320, 30 * Math.pow(1 - t / (T + 0.03), -0.375));
+      fc[i] = f; ac[i] = Math.min(0.32, 0.05 * Math.pow(f / 30, 0.66)) * Math.min(1, t / 0.8);
+    }
+    const env = c.createGain();
+    env.gain.setValueAtTime(0, t0); env.gain.setValueCurveAtTime(ac, t0, T); env.gain.setTargetAtTime(0, t0 + T, 0.002);
+    env.connect(this.master);
+    const w = c.createGain(); w.gain.value = 0.55; env.connect(w); w.connect(this.verb);
+    [[1, 1], [2, 0.4], [3, 0.18]].forEach(([k, a]) => {
+      const o = c.createOscillator(), g = c.createGain(); g.gain.value = a;
+      o.frequency.setValueAtTime(fc[0] * k, t0); o.frequency.setValueCurveAtTime(fc.map(v => v * k), t0, T);
+      o.connect(g); g.connect(env); o.start(t0); o.stop(t0 + T + 0.1);
+    });
+  },
+  obell(f, t, amp, tau, pan) {                     // a struck glass bell from oscillators: nothing to render
+    const c = this.ctx, p = c.createStereoPanner();
+    p.pan.value = clamp(pan, -1, 1); this.send(p, 1, 0.55);
+    [[1, 1, 1], [2, 0.3, 0.5], [3, 0.1, 0.25]].forEach(([k, a, tk]) => {
+      const o = c.createOscillator(), e = c.createGain(); o.frequency.value = f * k;
+      e.gain.setValueAtTime(0, t); e.gain.linearRampToValueAtTime(amp * a, t + 0.003); e.gain.setTargetAtTime(0, t + 0.003, tau * tk);
+      o.connect(e); e.connect(p); o.start(t); o.stop(t + 0.01 + tau * tk * 7);
+    });
+  },
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  The wallpaper
+// ─────────────────────────────────────────────────────────────────────────────
+function themeCols() {
+  const P = GW.palette();
+  return { hot: GW.hex(P.hotColor), cold: GW.hex(P.coldColor), core: GW.hex(P.coreColor), star: GW.hex(P.starColor), jet: GW.hex(P.jetColor) };
+}
+const keyAct = { ' ': () => feed(st.cursorOn ? st.cursor : null), Enter: () => feed(null), j: jets, J: jets, t: nextTheme, T: nextTheme, m: () => ultimate('key'), M: () => ultimate('key'), u: () => ultimate('key'), U: () => ultimate('key'), r: starfall, R: starfall, o: toggleDim, O: toggleDim };
+const doAct = (what, q) => {
+  if (what === 'feed') feed(q); else if (what === 'jets') jets(); else if (what === 'starfall') starfall(); else if (what === 'theme') nextTheme();
+  else if (what === 'merger') ultimate('right'); else if (what === 'dimension') toggleDim();
+};
+
+GW.start({
+  id: 'event-horizon', name: 'Event Horizon', schema: S, accent: '#a9c4ff',
+  glsl: GLSL,
+  soundKeys: ['music', 'ambience', 'sfx'],
+  help: 'Click: drop a star in &middot; Hold and drag: turn the black hole &middot; Right-click: a second black hole falls in and merges &middot; Middle-click: through to the other side (and back) &middot; Double-click: jets &middot; Scroll: zoom<br>Keys: Space star &middot; J jets &middot; O the other side &middot; M merger &middot; R starfall &middot; T colours &middot; S sound &middot; H HUD',
+  init(gl) {
+    if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('This system cannot render the black hole\'s light map (no EXT_color_buffer_float).');
+    [lensProg, lensU] = GW.program(LENS_FS);
+    map0 = gl.createTexture(); map1 = gl.createTexture(); mapFbo = gl.createFramebuffer();
+    C = GW.cfg; st = GW.st;
+    E.col = themeCols();
+    E.nextAuto = st.time + nextAutoGap() * 0.5;
+  },
+  resize() { mapKey = ''; buildLens(); },
+  config(prev) {
+    if (C.tilt !== prev.tilt || C.size !== prev.size) buildLens();
+    if (C.autoFeed !== prev.autoFeed) E.nextAuto = st.time + nextAutoGap();
+  },
+  busy() { return E.grab || Math.abs(E.azV) > 0.01 || Math.abs(E.elV) > 0.3 || E.lensLo || E.wh || !!E.plunge || st.time - E.emergeT < 2.2 || E.tde.length > 0 || E.queue.length > 0 || !!E.ult || st.time - E.jetT0 < 4.5 || E.flare > 0.02 || st.time - E.ripT0 < 3.5 || Math.abs(E.zoom - E.zoomT) > 0.002 || Math.abs(E.grow - E.growT) > 0.002 || st.time - E.deformT0 < 4; },
+  update(dt) {
+    E.zoom += (E.zoomT - E.zoom) * Math.min(1, dt * 5);
+    E.grow += (E.growT - E.grow) * Math.min(1, dt * (E.growT > E.grow ? 9 : 0.08));
+    E.flare *= Math.exp(-dt / 1.3); E.flash *= Math.exp(-dt / 0.16);
+    E.drift += dt * 0.004 * C.drift;
+    const tc = themeCols(), k = Math.min(1, dt * 2.5);
+    for (const n in tc) for (let i = 0; i < 3; i++) E.col[n][i] += (tc[n][i] - E.col[n][i]) * k;
+    const curT = st.cursorOn && !st.holding && !st.dragging && !E.ult && E.dimState === 'out' ? 0.05 * C.gravity * C.size : 0;
+    E.curE += (curT - E.curE) * Math.min(1, dt * 4);
+    E.queue = E.queue.filter(e => { if (st.time >= e.t) { feed(e.q); return false; } return true; });
+    if (C.autoFeed > 0 && st.time > E.nextAuto && !E.ult && E.dimState === 'out') feed(null);
+    stepTde(dt);
+    stepTurn(dt);
+    stepUlt(dt);
+    stepNest(dt);
+  },
+  uniforms(gl, u) {
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, map0); gl.bindSampler(3, null);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, map1); gl.bindSampler(4, null);
+    gl.uniform1i(u.uMap0, 3); gl.uniform1i(u.uMap1, 4);
+    gl.uniform2f(u.uExtent, map.ex, map.ey);
+    gl.uniform1f(u.uFov, FOV);
+    gl.uniform3fv(u.uCamPos, cam.pos); gl.uniform3fv(u.uCamR, cam.right); gl.uniform3fv(u.uCamU, cam.up); gl.uniform3fv(u.uCamF, cam.f);
+    gl.uniform1f(u.uRin, RIN); gl.uniform1f(u.uRout, C.diskSize);
+    gl.uniform1f(u.uSpinW, 0.55 * C.spin); gl.uniform1f(u.uDop, C.doppler); gl.uniform1f(u.uSpinSign, spinSign());
+    gl.uniform1f(u.uDiskB, C.diskBright); gl.uniform1f(u.uRing, C.ring);
+    gl.uniform3fv(u.uHot, E.col.hot); gl.uniform3fv(u.uCold, E.col.cold); gl.uniform3fv(u.uCore, E.col.core);
+    gl.uniform3fv(u.uStarC, E.col.star); gl.uniform3fv(u.uJetC, E.col.jet);
+    gl.uniform1f(u.uStarD, C.stars); gl.uniform1f(u.uStarB, C.starBright); gl.uniform1f(u.uTwinkle, C.twinkle);
+    gl.uniform1f(u.uNebula, C.nebula); gl.uniform1f(u.uDriftA, E.drift); gl.uniform1f(u.uAz, E.az);
+    const s = scale();
+    gl.uniform2f(u.uBH, E.bh[0], E.bh[1]); gl.uniform2f(u.uScl, s * E.scl[0], s * E.scl[1]);
+    gl.uniform1f(u.uCurE, E.curE);
+    gl.uniform4fv(u.uB2, E.b2); gl.uniform1f(u.uB2Ring, E.b2ring * C.ring);
+    gl.uniform1f(u.uLat, E.lat);
+    gl.uniform4fv(u.uGW, E.gw); gl.uniform2f(u.uCOM, E.home[0], E.home[1]);
+    gl.uniform4f(u.uWH, E.whK, E.impact, 0, st.time - E.burstT);
+    gl.uniform1f(u.uPlunge, E.plungeK);
+    gl.uniform4fv(u.uRip, E.rip);
+    const tj = st.time - E.jetT0;
+    gl.uniform4f(u.uJet, 0.3 + 2.0 * (1 - Math.exp(-tj * 2.2)), smooth(0, 0.2, tj) * (1 - smooth(3.0, 4.3, tj)), tj, 0);
+    gl.uniform4fv(u.uTh, TH); gl.uniform4fv(u.uTp, TP); gl.uniform4fv(u.uTd, TD); gl.uniform4fv(u.uTw, TW);
+    gl.uniform2f(u.uFlare, E.flare, E.flash);
+  },
+  drag: true,
+  gesture(name, x, y) {
+    if (E.plunge) return;
+    if (E.wh && (name === 'click' || name === 'right' || name === 'dbl')) {   // the other side: it throws out a ring of what it took
+      E.burstT = st.time; E.flash = Math.max(E.flash, 0.4); st.wave = [0, 0, 0.3, 0.04]; Snd.chime(); return;
+    }
+    if (E.wh && name === 'middle') { toggleDim(); return; }
+    if (name === 'dragStart') { if (C.drag) { E.grab = true; E.lastDrag = [x, y, st.time]; E.azV = 0; E.elV = 0; } return; }
+    if (name === 'drag') {
+      if (!E.grab) return;
+      const [x0, y0, t0] = E.lastDrag, dt = Math.max(1 / 120, st.time - t0);
+      const daz = -(x - x0) * 2.4, del = -(y - y0) * 60;
+      E.az += daz; E.el += del;
+      E.azV += (daz / dt - E.azV) * 0.5; E.elV += (del / dt - E.elV) * 0.5;
+      E.lastDrag = [x, y, st.time];
+      return;
+    }
+    if (name === 'dragEnd') { E.grab = false; if (st.time - E.lastDrag[2] > 0.08) { E.azV = 0; E.elV = 0; } return; }
+    if (name === 'click') { if (C.click === 'feed') feed([x, y]); }
+    else if (name === 'dbl') { if (C.dblclick === 'jets') jets(); }
+    else if (name === 'right') doAct(C.rightclick, [x, y]);
+    else if (name === 'middle') doAct(C.middleclick, [x, y]);
+    else if (name === 'wheel') { if (C.wheel === 'zoom') E.zoomT = clamp(E.zoomT * Math.exp(-x * 0.12), 1, 2.4); }
+    else if (name === 'holdStart') Snd.holdStart();
+    else if (name === 'holdEnd') { if (!y && !x) Snd.holdEnd(); }
+    else if (name === 'ultimate') ultimate(st.holding ? 'hold' : 'click');
+  },
+  actions: { feed: () => feed(null), jets, starfall, theme: nextTheme, ultimate: () => ultimate('menu'), dimension: toggleDim },
+  key(k) { const f = keyAct[k]; if (f) f(); },
+  hud() {
+    if (E.wh) return 'EVENT HORIZON\nTHE OTHER SIDE';
+    let s = `EVENT HORIZON\nDISK ${C.diskSize.toFixed(1)} rs  ·  VIEW ${Math.round(C.tilt)}°\nSTARS TORN APART  ${E.fed}`;
+    if (E.ult && E.ult.phase === 'inspiral') s += `\nMERGER IN ${Math.max(0, ULT.T - (st.time - E.ult.t0)).toFixed(1)} s`;
+    else if (E.ult && E.ult.phase === 'ring') s += '\nRINGDOWN';
+    return s;
+  },
+  state() { return { fed: E.fed, merger: E.ult ? E.ult.phase : null, map: [map.w, map.h], az: +E.az.toFixed(3), el: +elDeg().toFixed(2), otherSide: !!E.wh }; },
+  sound: Snd,
+});
+if (GW.qp.has('debug')) window.__eh = { E, map, Snd, cam: () => cam, toggleDim, ultimate };
+})();
+</script>
+</body>
+</html>

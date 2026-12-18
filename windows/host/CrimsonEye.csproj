@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Crimson Eye for Windows: a tiny .NET Framework 4.8 host (ships with Windows 10/11) around the
+  <!-- Glyphwall for Windows: a tiny .NET Framework 4.8 host (ships with Windows 10/11) around the
        Microsoft Edge WebView2 runtime (also ships with Windows 11 and current Windows 10).
        It builds on macOS, Linux and Windows:  dotnet build -c Release  -->
   <PropertyGroup>
@@ -7,11 +7,11 @@
     <TargetFramework>net48</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <LangVersion>latest</LangVersion>
-    <AssemblyName>CrimsonEye</AssemblyName>
+    <AssemblyName>Glyphwall</AssemblyName>
     <RootNamespace>CrimsonEye</RootNamespace>
-    <Version>1.0.2</Version>
-    <Product>Crimson Eye</Product>
-    <Company>Crimson Eye contributors</Company>
+    <Version>2.0.0</Version>
+    <Product>Glyphwall</Product>
+    <Company>Glyphwall contributors</Company>
     <Copyright>MIT License</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\assets\app.ico</ApplicationIcon>

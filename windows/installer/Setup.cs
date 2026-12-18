@@ -1,6 +1,6 @@
-// Crimson Eye installer / uninstaller for Windows (per-user, no administrator rights).
-//   CrimsonEye-Setup.exe             install with a small window
-//   CrimsonEye-Setup.exe /S          install silently (add /nostartup to skip "Start with Windows", /nolaunch to not start it)
+// Glyphwall installer / uninstaller for Windows (per-user, no administrator rights).
+//   Glyphwall-Setup.exe             install with a small window
+//   Glyphwall-Setup.exe /S          install silently (add /nostartup to skip "Start with Windows", /nolaunch to not start it)
 //   Uninstall.exe /uninstall         remove it (add /S for no questions; /purge also deletes saved settings)
 using System;
 using System.Diagnostics;
@@ -16,13 +16,13 @@ namespace CrimsonEyeSetup
 {
     static class Setup
     {
-        public const string AppName = "Crimson Eye", ExeName = "CrimsonEye.exe", Version = "1.0.2";
+        public const string AppName = "Glyphwall", ExeName = "Glyphwall.exe", Version = "2.0.0";
         public const string Home = "https://github.com/varaddorle007/crimson-eye-wallpaper";
-        const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CrimsonEye";
+        const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Glyphwall";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-        public static string InstallDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Crimson Eye"); } }
-        static string StartMenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Crimson Eye.lnk"); } }
+        public static string InstallDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Glyphwall"); } }
+        static string StartMenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Glyphwall.lnk"); } }
 
         [STAThread]
         static int Main(string[] args)
@@ -40,7 +40,7 @@ namespace CrimsonEyeSetup
             }
             catch (Exception ex)
             {
-                if (!silent) MessageBox.Show("Crimson Eye setup could not finish.\n\n" + ex.Message, "Crimson Eye Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!silent) MessageBox.Show("Glyphwall setup could not finish.\n\n" + ex.Message, "Glyphwall Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
         }
@@ -65,7 +65,7 @@ namespace CrimsonEyeSetup
 
         static void StopRunning()
         {
-            foreach (var p in Process.GetProcessesByName("CrimsonEye"))
+            foreach (var p in Process.GetProcessesByName("Glyphwall"))
             {
                 try { p.Kill(); p.WaitForExit(4000); } catch (Exception) { }
             }
@@ -104,7 +104,7 @@ namespace CrimsonEyeSetup
 
             report(84, "Creating shortcuts…");
             var exe = Path.Combine(dir, ExeName);
-            CreateShortcut(StartMenuLink, exe, dir, exe, "Crimson Eye — interactive ASCII eye live wallpaper");
+            CreateShortcut(StartMenuLink, exe, dir, exe, "Glyphwall — interactive ASCII live wallpapers");
 
             report(90, "Registering the app…");
             long bytes = 0; foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) bytes += new FileInfo(f).Length;
@@ -112,7 +112,7 @@ namespace CrimsonEyeSetup
             {
                 k.SetValue("DisplayName", AppName);
                 k.SetValue("DisplayVersion", Version);
-                k.SetValue("Publisher", "Crimson Eye contributors");
+                k.SetValue("Publisher", "Glyphwall contributors");
                 k.SetValue("InstallLocation", dir);
                 k.SetValue("DisplayIcon", exe);
                 k.SetValue("UninstallString", "\"" + uninstaller + "\" /uninstall");
@@ -124,8 +124,8 @@ namespace CrimsonEyeSetup
             }
             using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
             {
-                if (startWithWindows) k.SetValue("CrimsonEye", "\"" + exe + "\" --background");
-                else k.DeleteValue("CrimsonEye", false);
+                if (startWithWindows) k.SetValue("Glyphwall", "\"" + exe + "\" --background");
+                else k.DeleteValue("Glyphwall", false);
             }
 
             report(100, "Done.");
@@ -134,21 +134,21 @@ namespace CrimsonEyeSetup
 
         static int Uninstall(bool silent, bool purge)
         {
-            if (!silent && MessageBox.Show("Remove Crimson Eye from this computer?", "Crimson Eye Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 0;
+            if (!silent && MessageBox.Show("Remove Glyphwall from this computer?", "Glyphwall Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 0;
             if (!silent && !purge)
-                purge = MessageBox.Show("Also delete your saved Crimson Eye settings?", "Crimson Eye Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+                purge = MessageBox.Show("Also delete your saved Glyphwall settings?", "Glyphwall Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
             StopRunning();
-            try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (k != null) k.DeleteValue("CrimsonEye", false); } catch (Exception) { }
+            try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (k != null) k.DeleteValue("Glyphwall", false); } catch (Exception) { }
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch (Exception) { }
             try { if (File.Exists(StartMenuLink)) File.Delete(StartMenuLink); } catch (Exception) { }
             if (purge)
             {
                 foreach (var d in new[] {
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CrimsonEye"),
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrimsonEye") })
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Glyphwall"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Glyphwall") })
                     try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch (Exception) { }
             }
-            if (!silent) MessageBox.Show("Crimson Eye has been removed.", "Crimson Eye Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!silent) MessageBox.Show("Glyphwall has been removed.", "Glyphwall Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
             // This program lives in the folder being removed, so a helper deletes it once this process has ended.
             var dir = InstallDir;
             try
@@ -183,7 +183,7 @@ namespace CrimsonEyeSetup
 
         public InstallForm()
         {
-            Text = "Crimson Eye Setup";
+            Text = "Glyphwall Setup";
             ClientSize = new Size(500, 330);
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -191,14 +191,14 @@ namespace CrimsonEyeSetup
             Font = new Font("Segoe UI", 9.5f);
             try { using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ico")) Icon = new Icon(s, 32, 32); } catch (Exception) { }
 
-            Controls.Add(new Label { Text = "Crimson Eye", Font = new Font("Segoe UI Semibold", 24f), ForeColor = Color.FromArgb(255, 60, 40), AutoSize = true, Location = new Point(28, 20) });
-            Controls.Add(new Label { Text = "An interactive ASCII eye live wallpaper. It watches your cursor, and\nthe longer you stay, the more it sees.", AutoSize = true, Location = new Point(32, 74) });
+            Controls.Add(new Label { Text = "Glyphwall", Font = new Font("Segoe UI Semibold", 24f), ForeColor = Color.FromArgb(255, 60, 40), AutoSize = true, Location = new Point(28, 20) });
+            Controls.Add(new Label { Text = "An interactive ASCII live wallpapers. It watches your cursor, and\nthe longer you stay, the more it sees.", AutoSize = true, Location = new Point(32, 74) });
             Controls.Add(new Label
             {
-                Text = "Installs for you only, into\n" + Setup.InstallDir + "\nNo administrator rights needed. About 4 MB.",
+                Text = "Installs for you only, into\n" + Setup.InstallDir + "\nNo administrator rights needed.",
                 AutoSize = true, ForeColor = Color.FromArgb(170, 150, 148), Location = new Point(32, 118)
             });
-            startup.Text = "Start Crimson Eye with Windows"; startup.Checked = true; startup.AutoSize = true; startup.Location = new Point(34, 186);
+            startup.Text = "Start Glyphwall with Windows"; startup.Checked = true; startup.AutoSize = true; startup.Location = new Point(34, 186);
             launch.Text = "Start it when setup finishes"; launch.Checked = true; launch.AutoSize = true; launch.Location = new Point(34, 214);
             bar.Location = new Point(34, 252); bar.Size = new Size(432, 8); bar.Visible = false;
             status.Location = new Point(32, 266); status.AutoSize = true; status.ForeColor = Color.FromArgb(170, 150, 148);
@@ -215,9 +215,9 @@ namespace CrimsonEyeSetup
             if (!Setup.WebView2Installed())
             {
                 var r = MessageBox.Show(
-                    "Crimson Eye draws with the Microsoft Edge WebView2 Runtime, which comes with Windows 11 and current Windows 10, but it was not found on this computer.\n\n" +
+                    "Glyphwall draws with the Microsoft Edge WebView2 Runtime, which comes with Windows 11 and current Windows 10, but it was not found on this computer.\n\n" +
                     "Open the Microsoft download page now? (You can install this first and then run setup again, or carry on and add it later.)",
-                    "Crimson Eye Setup", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
+                    "Glyphwall Setup", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
                 if (r == DialogResult.Yes) { try { Process.Start("https://go.microsoft.com/fwlink/p/?LinkId=2124703"); } catch (Exception) { } return; }
                 if (r == DialogResult.Cancel) return;
             }
@@ -225,12 +225,12 @@ namespace CrimsonEyeSetup
             try
             {
                 Setup.Install(startup.Checked, launch.Checked, (pct, msg) => { bar.Value = Math.Min(100, pct); status.Text = msg; status.Refresh(); });
-                MessageBox.Show("Crimson Eye is installed.\n\nFind its settings in the system tray (the little eye near the clock), or the Start menu.", "Crimson Eye Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Glyphwall is installed.\n\nFind its settings in the system tray, or the Start menu.", "Glyphwall Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Close();
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Setup could not finish.\n\n" + ex.Message, "Crimson Eye Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Setup could not finish.\n\n" + ex.Message, "Glyphwall Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 install.Enabled = true; cancel.Enabled = true; startup.Enabled = true; launch.Enabled = true;
             }
         }

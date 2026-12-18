@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neon Rain · Glyphwall</title>
+</head>
+<body>
+<script src="../../lib/glyphwall.js"></script>
+<script src="../../lib/print.js"></script>
+<script src="schema.js"></script>
+<script src="image.js"></script>
+<script>
+(() => {
+'use strict';
+// ─────────────────────────────────────────────────────────────────────────────
+//  Neon Rain: Times Square at night in the 1940s (Gottscho-Schleisner, Library of Congress, public domain),
+//  printed in square dots, every sign its own neon. Rain falls, lit by whatever sign is behind it; the wet
+//  street holds the signs upside down; now and then a sign stutters. Click for lightning. Right-click and
+//  the signs die one by one, and in each flash of lightning someone is standing in the street, closer.
+//  Middle-click to go through the puddle. Hold: a power surge.
+//  The picture's own (u, v) run 0..1 across and down it.
+// ─────────────────────────────────────────────────────────────────────────────
+const S = window.GW_SCHEMA, PIC = window.GW_IMAGE;
+const { clamp, smooth } = GW;
+const AI = PIC.w / PIC.h;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const NS = 9;                                      // signs
+
+const GLSL = `
+${GWPrint.GLSL}
+uniform float uT, uRain, uReflK, uAmb, uRainDir;
+uniform vec3 uNeon[5];
+uniform float uOn[9];                              // each sign: 0 off, 1 lit, more when surging
+uniform vec4 uBolt;                                // lightning: how long ago, where (u), which, how strong
+uniform float uWind;                               // the storm's wind slanting the rain
+uniform vec2 uSpark;                               // sparks off the signs: how long ago, how many
+uniform vec4 uFlip;                                // through the puddle: ring radius, centre (x, y), which way
+uniform float uUnder, uWhite;
+uniform vec2 uPar;
+const vec4 SIGN[9] = vec4[9](vec4(0.53, 0.64, 0.83, 0.77), vec4(0.09, 0.20, 0.275, 0.385), vec4(0.09, 0.39, 0.275, 0.585), vec4(0.09, 0.595, 0.275, 0.76),
+  vec4(0.52, 0.18, 0.65, 0.285), vec4(0.495, 0.405, 0.625, 0.69), vec4(0.625, 0.25, 0.73, 0.62), vec4(0.765, 0.5, 0.975, 0.73), vec4(0.33, 0.38, 0.42, 0.75));
+const int SCOL[9] = int[9](1, 0, 1, 2, 3, 4, 1, 2, 3);
+float inRect(vec2 uv, vec4 r, float m) { return step(r.x - m, uv.x) * step(uv.x, r.z + m) * step(r.y - m, uv.y) * step(uv.y, r.w + m); }
+int signAt(vec2 uv, float m) { for (int i = 0; i < 9; i++) if (inRect(uv, SIGN[i], m) > 0.5) return i; return -1; }
+float lumAt(vec2 uv) { return dot(img(uv), vec3(0.299, 0.587, 0.114)); }
+
+// The city at one point: neon where the signs are, a cold night everywhere else.
+vec3 city(vec2 uv, out vec3 nc, out float lit) {
+  float L = lumAt(uv);
+  int si = signAt(uv, 0.0);
+  nc = vec3(0.0); lit = 0.0;
+  vec3 night = L * vec3(0.5, 0.48, 0.72) * uAmb;
+  if (si < 0) return night;
+  float on = uOn[si];
+  nc = uNeon[SCOL[si]];
+  lit = smoothstep(0.3, 0.6, L);
+  vec3 neon = nc * (0.35 + 1.15 * L) * on;
+  neon = mix(neon, vec3(1.0), smoothstep(0.78, 1.0, L) * 0.55 * min(on, 1.4));
+  lit *= min(on, 1.0);
+  return mix(night * (0.4 + 0.6 * clamp(on, 0.0, 1.0)), neon, lit);
+}
+float rainLayer(vec2 uv, float k, float slant, float speed, float len, float w) {
+  vec2 q = vec2((uv.x + uv.y * slant) * uAI * k, uv.y * k * 0.18 - uT * speed * uRainDir);
+  float lane = floor(q.x), h = hash12(vec2(lane, k));
+  if (h > 0.55 * min(uRain, 1.6)) return 0.0;
+  float xo = 0.2 + 0.6 * hash12(vec2(lane, k + 3.0));
+  float yy = fract(q.y + hash12(vec2(lane, k + 7.0)) * 9.0);
+  return (1.0 - smoothstep(w * 0.4, w, abs(fract(q.x) - xo))) * (1.0 - smoothstep(len * 0.6, len, yy)) * smoothstep(0.0, len * 0.2, yy);
+}
+float bolt(vec2 uv) {                              // a jagged line down the sky, and a branch off it
+  if (uBolt.w <= 0.0 || uBolt.x > 0.45) return 0.0;
+  float vEnd = 0.46;
+  if (uv.y > vEnd) return 0.0;
+  float x = uBolt.y + (vnoise(vec2(uv.y * 14.0, uBolt.z)) - 0.5) * 0.06 + (vnoise(vec2(uv.y * 48.0, uBolt.z + 3.0)) - 0.5) * 0.016;
+  float d = abs(uv.x - x) * uAI;
+  float v = (1.0 - smoothstep(0.0008, 0.0026, d)) + 0.35 * exp(-d / 0.012);
+  float bv = uv.y - 0.14;
+  if (bv > 0.0 && bv < 0.2) {
+    float bx = uBolt.y + (vnoise(vec2(0.14 * 14.0, uBolt.z)) - 0.5) * 0.06 + bv * 0.35 + (vnoise(vec2(uv.y * 40.0, uBolt.z + 9.0)) - 0.5) * 0.02;
+    float bd = abs(uv.x - bx) * uAI;
+    v = max(v, ((1.0 - smoothstep(0.0006, 0.0018, bd)) + 0.2 * exp(-bd / 0.01)) * (1.0 - bv / 0.2));
+  }
+  float flick = step(0.5, fract(uBolt.x * 18.0)) * 0.4 + 0.6;
+  return v * (1.0 - smoothstep(0.25, 0.45, uBolt.x)) * flick * uBolt.w;
+}
+float sparks(vec2 uv) {                            // sparks raining down off the signs
+  if (uSpark.y <= 0.0) return 0.0;
+  float v = 0.0;
+  for (int i = 0; i < 9; i++) {
+    vec4 r = SIGN[i];
+    if (uv.x < r.x || uv.x > r.z || uv.y < r.w - 0.05) continue;
+    float lane = floor(uv.x * 260.0), h = hash12(vec2(lane, float(i)));
+    if (h > 0.35 * uSpark.y) continue;
+    float a = uSpark.x - 0.4 * hash12(vec2(lane, float(i) + 5.0));
+    if (a <= 0.0) continue;
+    float vs = r.w + 0.6 * a * a + 0.05 * a;
+    float d = uv.y - vs;
+    v += (1.0 - smoothstep(0.0, 0.006 + 0.03 * a, abs(d + 0.01))) * step(abs(fract(uv.x * 260.0) - 0.5), 0.25) * exp(-a * 1.2);
+  }
+  return v;
+}
+void prep(vec2 p0, vec2 cu) { printReset(); }
+vec3 world(vec2 p) {
+  vec2 uv = uvOf(p);
+  // through the puddle: a ring runs out from where you clicked; past it, the city hangs upside down, cold
+  float under = uUnder, ring = 0.0;
+  if (uFlip.x > 0.0) {
+    float dr = length(p - uFlip.yz) - uFlip.x;
+    if (dr < 0.0) under = uFlip.w > 0.0 ? 1.0 : 0.0;
+    ring = exp(-dr * dr / 0.0015);
+    uv += normalize(p - uFlip.yz + 1e-4) * vec2(1.0, -1.0) * ring * 0.012 / vec2(uAsp, 1.0);
+  }
+  float rainDir = 1.0;
+  if (under > 0.5) { uv.y = 2.0 * uView.y - uv.y + 0.006 * sin(uv.x * 40.0 + uT * 1.5); uv.x += 0.005 * sin(uv.y * 70.0 + uT * 2.0); }
+  uv += uPar * 0.4;
+  vec3 nc; float lit;
+  vec3 col = city(uv, nc, lit);
+  gMidW += lit * 0.25; gMidC += nc * lit * 0.25;
+  // the glow round a lit sign
+  int si = signAt(uv, 0.025);
+  if (si >= 0 && lit < 0.5) {
+    float g = 0.0;
+    for (int k = 0; k < 6; k++) { vec2 o = vec2(cos(float(k) * 1.047), sin(float(k) * 1.047)) * vec2(1.0 / uAI, 1.0) * 0.012; g += smoothstep(0.45, 0.8, lumAt(uv + o)); }
+    float hal = g / 6.0 * min(uOn[si], 1.6);
+    col += uNeon[SCOL[si]] * hal * 0.4;
+    gMidW += hal * 0.2; gMidC += uNeon[SCOL[si]] * hal * 0.2;
+  }
+  // the wet street: the signs upside down in it, broken up by the rain
+  if (uv.y > 0.79 && uReflK > 0.0) {
+    vec2 ur = vec2(uv.x + 0.004 * sin(uv.y * 170.0 + uT * 2.5) * (0.5 + fbm(uv * 30.0)), 1.585 - uv.y);
+    vec3 rn; float rl;
+    vec3 rc = city(ur, rn, rl) + city(ur + vec2(0.0, 0.012), rn, rl) * 0.6;
+    float fade = smoothstep(0.79, 0.83, uv.y) * (1.0 - 0.6 * smoothstep(0.86, 1.0, uv.y));
+    col += rc * 0.35 * fade * uReflK;
+    gMidW += rl * fade * 0.15; gMidC += rn * rl * fade * 0.15;
+  }
+  // lightning: the flash, and the bolt down the sky
+  float fa = uBolt.x, flash = uBolt.w * (exp(-fa * 7.0) + 0.6 * exp(-max(fa - 0.13, 0.0) * 9.0) * step(0.13, fa));
+  float L = lumAt(uv);
+  col = mix(col, L * vec3(0.9, 0.95, 1.15) * 2.3 + 0.04, clamp(flash, 0.0, 1.0) * 0.85);
+  float bl = bolt(uv) * step(L, 0.28);
+  col += vec3(0.85, 0.9, 1.0) * bl * 2.0;
+  gKeep += bl * 0.25; gKeepC += vec3(1.0) * bl * 0.25;
+  // rain, lit by what is behind it
+  float r = 0.0;
+  if (uRain > 0.0) r = rainLayer(uv, 90.0, 0.12 + uWind, 0.55 * uRainDir * (1.0 + uWind), 0.35, 0.12) * 0.55 + rainLayer(uv, 46.0, 0.14 + uWind * 1.2, 0.85 * uRainDir * (1.0 + uWind), 0.42, 0.1);
+  vec3 rcol = mix(vec3(0.55, 0.6, 0.85), nc * 1.3 + 0.2, lit) * (0.35 + 0.9 * L + 1.5 * flash);
+  col += rcol * r * 0.55;
+  // sparks
+  float sp = sparks(uv);
+  col += vec3(1.0, 0.85, 0.5) * sp * 1.5;
+  gKeep += sp * 0.25; gKeepC += vec3(1.0, 0.85, 0.5) * sp * 0.25;
+  // under the puddle everything is cold
+  if (under > 0.5) { float l = dot(col, vec3(0.299, 0.587, 0.114)); col = mix(l * vec3(0.45, 0.8, 1.15) * 1.25, col * vec3(0.4, 0.7, 1.0), 0.25); gMidC = vec3(0.35, 0.85, 1.0) * gMidW; }
+  col += vec3(0.6, 0.8, 1.0) * ring * 0.5 * step(0.001, uFlip.x);
+  return mix(col, vec3(1.0), uWhite);
+}
+vec3 post(vec3 col, vec2 p0) { return printInk(col, p0); }
+`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Sound, all of it real: the rain's rush on the street and drops in the puddles, cars hissing by on the wet
+//  road, thunder cracking and rolling away, a sign shorting out in crackles, relays clunking the power back.
+// ─────────────────────────────────────────────────────────────────────────────
+const M = GW.mtof;
+// Fill a buffer with band-limited noise: rain on the street, tyres on wet tar. lo/hi: the band (Hz).
+function noiseBand(b, t0, dur, g, lo, hi, pan = 0, env = null) {
+  const sr = b.sr, i0 = Math.round(t0 * sr), n = Math.min(b.n - i0, Math.round(dur * sr));
+  const al = 1 - Math.exp(-2 * Math.PI * hi / sr), ah = 1 - Math.exp(-2 * Math.PI * lo / sr);
+  let y1 = 0, y2 = 0, hs = 0;
+  for (let i = 0; i < n; i++) {
+    y1 += al * ((Math.random() * 2 - 1) - y1); y2 += al * (y1 - y2); hs += ah * (y2 - hs);
+    const u = i / n, e = env ? env(u) : 1, p = typeof pan === 'function' ? pan(u) : pan;
+    const v = (y2 - hs) * g * e;
+    b.L[i0 + i] += v * Math.cos((p + 1) * Math.PI / 4); b.R[i0 + i] += v * Math.sin((p + 1) * Math.PI / 4);
+  }
+}
+function loopable(b, xf) {                         // fold the tail over the head so the loop has no seam
+  const n = Math.round(xf * b.sr);
+  for (let i = 0; i < n; i++) { const k = i / n; b.L[i] = b.L[i] * k + b.L[b.n - n + i] * (1 - k); b.R[i] = b.R[i] * k + b.R[b.n - n + i] * (1 - k); }
+  return { sr: b.sr, n: b.n - n, L: b.L.subarray(0, b.n - n), R: b.R.subarray(0, b.n - n) };
+}
+const Snd = GW.soundKit({
+  reverb: [2.2, 3],
+  bed() {                                          // the rain: its rush on the street, drops in the puddles, the odd heavier drip
+    const c = this.ctx, out = c.createGain(); out.gain.value = 0;
+    this.send(out, 0.9, 0.18);
+    const D = 7, b = this.pcm(D + 1);
+    noiseBand(b, 0, D + 1, 0.16, 500, 5200, -0.35);
+    noiseBand(b, 0, D + 1, 0.16, 500, 5200, 0.35);
+    noiseBand(b, 0, D + 1, 0.3, 60, 700, 0);
+    for (let i = 0; i < 900; i++) this.drop(b, Math.random() * D, rnd(1500, 4200), rnd(0.004, 0.02), rnd(-0.9, 0.9));
+    for (let i = 0; i < 1600; i++) this.burst(b, Math.random() * D, { g: rnd(0.01, 0.05), a: 0, tau: rnd(0.0005, 0.0018), lp: 8000, hp: 1200, pan: rnd(-0.9, 0.9) });
+    for (let i = 0; i < 14; i++) this.drop(b, Math.random() * D, rnd(600, 1100), rnd(0.03, 0.06), rnd(-0.6, 0.6));
+    const L = loopable(b, 1);
+    const ab = c.createBuffer(2, L.n, L.sr); ab.getChannelData(0).set(L.L); ab.getChannelData(1).set(L.R);
+    const src = c.createBufferSource(); src.buffer = ab; src.loop = true;
+    const g = c.createGain(); g.gain.value = 1; src.connect(g); g.connect(out); src.start();
+    out.gain.setTargetAtTime(1, c.currentTime, 2);
+    this.bedNodes = { out, nodes: [src], g };
+  },
+  unbed() {
+    const b = this.bedNodes; if (!b) return;
+    b.out.gain.setTargetAtTime(0, this.ctx.currentTime, 0.6);
+    setTimeout(() => b.nodes.forEach(o => { try { o.stop(); } catch (e) { /* stopped */ } }), 3500);
+    this.bedNodes = null;
+  },
+  setRain(k) { if (this.bedNodes) this.bedNodes.g.gain.setTargetAtTime(0.35 + 0.65 * Math.min(k, 2.5), this.ctx.currentTime, 0.4); },
+  car() {                                          // a car going by on the wet street, left to right or right to left
+    if (!this.ok('ambience')) return;
+    const T = rnd(3.5, 5), dir = Math.random() < 0.5 ? 1 : -1, b = this.pcm(T);
+    const bell = u => Math.exp(-Math.pow((u - 0.5) / 0.2, 2));
+    noiseBand(b, 0, T, 0.22, 300, 2600, u => dir * (u * 2 - 1) * 0.9, bell);                  // tyres hissing on the water
+    noiseBand(b, 0, T, 0.25, 40, 220, u => dir * (u * 2 - 1) * 0.7, bell);                    // the engine, low
+    this.play(b, 0, rnd(0.6, 1), 0.2, true);
+  },
+  thunder(k) {                                     // a crack overhead, then the roll, rumbling away in pieces
+    if (!this.ok()) return;
+    const b = this.pcm(8), d = rnd(0.25, 0.9);
+    this.burst(b, 0.0, { g: 0.09 * k, a: 0.002, tau: 0.06, lp: 6500, lp2: 900, hp: 150, pan: rnd(-0.4, 0.4) });
+    for (let i = 0; i < 5; i++) this.burst(b, d + i * rnd(0.25, 0.6), { g: (0.26 - 0.035 * i) * k, a: rnd(0.08, 0.3), tau: rnd(0.7, 1.8), lp: rnd(200, 380), lp2: 50, pan: rnd(-0.7, 0.7) });
+    this.mode(b, d, 33, 0.16 * k, 1.8, 0, -0.1, 0.8);
+    this.drive(b, 1.2, 0.5);
+    this.play(b, 0, 1, 0.45);
+  },
+  sparks(n, T, g) {                                // a sign shorting: sharp crackles and pops
+    const b = this.pcm(T + 0.5);
+    for (let i = 0; i < n; i++) { const t = Math.pow(Math.random(), 0.7) * T; this.burst(b, t, { g: g * rnd(0.3, 1), a: 0, tau: rnd(0.0008, 0.004), lp: 9000, hp: 900, pan: rnd(-0.8, 0.8) }); }
+    return b;
+  },
+  surge() { if (!this.ok()) return; this.play(this.sparks(60, 1.6, 0.12), 0, 1, 0.3); },
+  clunk(pan) {                                     // a relay throwing a sign back on: a thud and a click
+    if (!this.ok()) return;
+    const b = this.pcm(0.6);
+    this.mode(b, 0.0, 62, 0.16, 0.08, pan, 0.3, 0.02);
+    this.burst(b, 0.0, { g: 0.08, a: 0, tau: 0.006, lp: 4000, hp: 400, pan });
+    this.play(b, 0, 1, 0.25);
+  },
+  puddle(down) {                                   // into the water or out of it: a splash and bubbles
+    if (!this.ok()) return;
+    const b = this.pcm(2.5);
+    this.burst(b, 0.0, { g: 0.16, a: 0.004, tau: 0.22, lp: 3200, lp2: 600, hp: 120 });
+    for (let i = 0; i < 26; i++) this.drop(b, 0.05 + Math.pow(Math.random(), 1.5) * 1.4, rnd(300, 1100) * (down ? 1 : 1.5), rnd(0.03, 0.07), rnd(-0.6, 0.6));
+    this.burst(b, 0.05, { g: 0.08, a: 0.1, tau: 0.7, lp: 400, lp2: 120, hp: 40 });
+    this.play(b, 0, 1, 0.5);
+  },
+  power(T) {                                       // the signs crackling harder and harder, a bang, then only the rain
+    if (!this.ok()) return;
+    this.duck(14, T, 3, 3);
+    const b = this.sparks(240, T, 0.09);
+    this.burst(b, T, { g: 0.32, a: 0.002, tau: 0.25, lp: 6000, lp2: 300, hp: 40 });
+    this.mode(b, T, 45, 0.3, 0.5, 0, 0.4, 0.05);
+    this.drive(b, 1.3, 0.5);
+    this.play(b, 0, 1, 0.45);
+  },
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  State and behaviour
+// ─────────────────────────────────────────────────────────────────────────────
+let C = null, st = null, tex = null, VIEW = [0.505, 0.55, 0.46, 0.36];
+const E = { t: 0, par: [0, 0], on: new Float32Array(NS).fill(1), flick: Array(NS).fill(null), nextFlick: 3, rain: 1, amb: 1,
+  bolt: null, nextStorm: 25, storm: null, rainK: 1, wind: 0, surge: null, spark: null, flip: null, under: 0, ult: null, white: 0, col: null };
+function themeCols() {
+  const P = GW.palette(), h = GW.hex, o = {};
+  for (const k of S.SCHEMA.find(g => g.group === 'Colours').items) if (k.t === 'color') o[k.k] = h(P[k.k]);
+  return o;
+}
+function lightning(k = 1, x, sk = k) { E.bolt = { t0: st.time, x: x == null ? rnd(0.3, 0.75) : x, seed: Math.random() * 40, k }; E.cut = st.time; Snd.thunder(sk); }
+// Right-click: the storm breaks. The rain turns to a downpour on a wind; three strikes rip across the sky,
+// one after another, the signs stuttering at each; then it eases off.
+const STRIKES = [[0.35, 0.3], [1.25, 0.7], [1.55, 0.62], [2.7, 0.45]];
+function storm() {
+  if (E.ult || E.storm) return;
+  E.storm = { t0: st.time };
+}
+function surge() { if (E.ult) return; E.surge = { t0: st.time }; E.spark = { t0: st.time + 0.6, k: 0.6 }; Snd.surge(); }
+function puddle() {
+  if (E.flip) return;
+  const c = st.cursorOn ? st.cursor.slice() : [0, 0];
+  E.flip = { t0: st.time, c, to: E.under ? 0 : 1 };
+  Snd.puddle(!E.under);
+}
+function wind(dy) { E.rain = clamp(E.rain + (dy > 0 ? 0.15 : -0.15), 0, 2.2); }
+const UL = { build: 3.0, dark: 2.6, back: 2.2 };
+function ultimate() { if (E.ult) return; E.ult = { t0: st.time, order: [...Array(NS).keys()].sort(() => Math.random() - 0.5) }; Snd.power(UL.build); }
+function step(dt) {
+  const t = st.time;
+  const onT = new Float32Array(NS).fill(1);
+  let amb = 1, white = 0;
+  // signs stuttering now and then
+  for (let i = 0; i < NS; i++) {
+    const f = E.flick[i];
+    if (f) { const a = t - f.t0; if (a > f.d) E.flick[i] = null; else onT[i] = Math.sin(a * 60 + i) > 0.1 ? 1 : 0.05; }
+  }
+  // the lightning knocks the signs out for a moment, and they sputter back
+  if (E.cut != null && t - E.cut < 1.4) { const a = t - E.cut; for (let i = 0; i < NS; i++) onT[i] *= 0.35 + 0.65 * smooth(0.1, 0.9 + 0.05 * i, a); }
+  if (C.storm > 0 && t > E.nextStorm && !E.storm && !E.ult) { lightning(0.8); E.nextStorm = t + C.storm * rnd(0.7, 1.3); }
+  if (E.surge) { const a = t - E.surge.t0; for (let i = 0; i < NS; i++) onT[i] *= 1 + 1.1 * smooth(0, 0.3, a) * (1 - smooth(1.2, 2.0, a)); if (a > 2.2) E.surge = null; }
+  // the storm
+  let rainT = 1, windT = 0;
+  if (E.storm) {
+    const s2 = E.storm, a = t - s2.t0;
+    rainT = 1 + 1.6 * smooth(0, 0.6, a) * (1 - smooth(4.5, 6.5, a));
+    windT = 0.35 * smooth(0, 0.8, a) * (1 - smooth(4.5, 6.5, a));
+    STRIKES.forEach(([ts, x], k) => { if (a >= ts && !s2['b' + k]) { s2['b' + k] = true; lightning(k === 2 ? 1.2 : 0.95, x, k === 0 ? 0.8 : 0.5); } });
+    if (a > 6.6) E.storm = null;
+  }
+  E.rainK += (rainT - E.rainK) * Math.min(1, dt * 2);
+  if (Math.abs(E.rainK * E.rain - (E.rainSnd || 0)) > 0.05) { E.rainSnd = E.rainK * E.rain; Snd.setRain(E.rainSnd); }
+  if (t > (E.nextCar || 6)) { Snd.car(); E.nextCar = t + rnd(9, 22); }
+  E.wind += (windT - E.wind) * Math.min(1, dt * 2);
+  // a power surge
+  if (E.ult) {
+    const u = E.ult, a = t - u.t0;
+    if (a < UL.build) { const k = a / UL.build; for (let i = 0; i < NS; i++) onT[i] *= 1 + 1.6 * k * k; }
+    else if (a < UL.build + UL.dark) {
+      const b = a - UL.build;
+      if (!u.hit) { u.hit = true; E.spark = { t0: t, k: 1 }; }
+      white = b < 0.12 ? 1 - b / 0.12 : 0;
+      onT.fill(0); amb = 0.25;
+      if (b > 1.3 && !u.bolt) { u.bolt = true; lightning(1.0, 0.5); }
+    } else if (a < UL.build + UL.dark + UL.back) {
+      const b = a - UL.build - UL.dark; amb = 0.25 + 0.75 * smooth(0, UL.back, b);
+      u.order.forEach((i, k) => { const td = k * UL.back / NS; onT[i] = b > td ? 1 : 0; if (b > td && !u['c' + k]) { u['c' + k] = true; Snd.clunk(rnd(-0.6, 0.6)); } });
+    } else E.ult = null;
+  }
+  for (let i = 0; i < NS; i++) E.on[i] += (onT[i] - E.on[i]) * Math.min(1, dt * 12);
+  E.amb += (amb - E.amb) * Math.min(1, dt * 6);
+  E.white = white;
+  if (E.bolt && t - E.bolt.t0 > 1.2) E.bolt = null;
+  if (E.spark && t - E.spark.t0 > 3) E.spark = null;
+  if (E.flip) {
+    const a = t - E.flip.t0;
+    if (a > 1.5) { E.under = E.flip.to; E.flip = null; }
+  }
+}
+
+function start(IMG) {
+GW.start({
+  id: 'neon-rain', name: 'Neon Rain', schema: S, accent: '#ff2a6d',
+  glsl: GLSL,
+  soundKeys: ['ambience', 'sfx'],
+  help: 'Click: lightning &middot; Right-click: the storm breaks &middot; Double-click: neon surge &middot; Middle-click: through the puddle &middot; Scroll: more rain or less &middot; Hold: power surge<br>Keys: Space lightning &middot; S storm &middot; N neon surge &middot; P puddle &middot; M power surge &middot; H HUD',
+  init(gl) {
+    C = GW.cfg; st = GW.st;
+    E.col = themeCols();
+    tex = GWPrint.texture(gl, IMG);
+  },
+  resize() {
+    const asp = GW.view.aspect, hx = 0.46, hy = Math.min(0.37, hx * AI / asp);
+    VIEW = [0.505, clamp(0.55, 0.16 + hy, 0.93 - hy), hy * asp / AI, hy];
+  },
+  busy() { return true; },
+  update(dt) {
+    E.t += dt;
+    const cur = st.cursorOn ? st.cursor : [0.2 * Math.sin(E.t * 0.07), 0.1 * Math.sin(E.t * 0.05)];
+    const asp = GW.view.aspect, k = Math.min(1, dt * 2);
+    E.par[0] += (-cur[0] / asp * 0.006 - E.par[0]) * k;
+    E.par[1] += (cur[1] * 0.004 - E.par[1]) * k;
+    step(dt);
+    const tc = themeCols(), kk = Math.min(1, dt * 2.5);
+    for (const n in tc) for (let i = 0; i < 3; i++) E.col[n][i] += (tc[n][i] - E.col[n][i]) * kk;
+  },
+  uniforms(gl, u) {
+    const c = E.col, t = st.time;
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tex); gl.bindSampler(3, null);
+    gl.uniform1i(u.uImg, 3);
+    gl.uniform4fv(u.uView, VIEW); gl.uniform1f(u.uAsp, GW.view.aspect); gl.uniform1f(u.uAI, AI);
+    GWPrint.inks(gl, u, [c.inkDeep, c.inkMid, c.inkLight, c.inkCold]);
+    gl.uniform4f(u.uTone, 0.07, 0.85, 1.15 * C.contrast, 0.0); gl.uniform1f(u.uSpeck, 0);
+    gl.uniform1f(u.uT, E.t); gl.uniform2fv(u.uPar, E.par);
+    gl.uniform1f(u.uRain, C.rain * E.rain * E.rainK); gl.uniform1f(u.uReflK, C.reflections); gl.uniform1f(u.uAmb, E.amb); gl.uniform1f(u.uRainDir, 1);
+    gl.uniform3fv(u.uNeon, new Float32Array([...c.neonA, ...c.neonB, ...c.neonC, ...c.neonD, ...c.neonE]));
+    gl.uniform1fv(u.uOn, E.on);
+    const b = E.bolt;
+    gl.uniform4f(u.uBolt, b ? t - b.t0 : 9, b ? b.x : 0.5, b ? b.seed : 0, b ? b.k : 0);
+    gl.uniform1f(u.uWind, E.wind);
+    gl.uniform2f(u.uSpark, E.spark ? Math.max(0, t - E.spark.t0) : 0, E.spark && t >= E.spark.t0 ? E.spark.k : 0);
+    const f = E.flip, fa = f ? t - f.t0 : 0;
+    gl.uniform4f(u.uFlip, f ? 3.4 * smooth(0, 1.5, fa) + 0.001 : 0, f ? f.c[0] : 0, f ? f.c[1] : 0, f ? (f.to ? 1 : -1) : 0);
+    gl.uniform1f(u.uUnder, E.under); gl.uniform1f(u.uWhite, E.white);
+  },
+  gesture(name, x) {
+    const act = what => { if (what === 'lightning') lightning(1); else if (what === 'storm') storm(); else if (what === 'surge') surge(); else if (what === 'puddle') puddle(); };
+    if (name === 'click') act(C.click);
+    else if (name === 'right') act(C.rightclick);
+    else if (name === 'dbl') act(C.dblclick);
+    else if (name === 'middle') act(C.middleclick);
+    else if (name === 'wheel') { if (C.wheel === 'rain') wind(x); }
+    else if (name === 'ultimate') ultimate();
+  },
+  actions: { lightning: () => lightning(1), storm, surge, puddle, theme: () => { const keys = Object.keys(S.THEMES), i = keys.indexOf(C.theme); GW.set({ theme: keys[(i + 1) % keys.length] }); }, ultimate },
+  key(k) { const f = { ' ': () => lightning(1), s: storm, S: storm, n: surge, N: surge, p: puddle, P: puddle, m: ultimate, M: ultimate }[k]; if (f) f(); },
+  hud() { return 'NEON RAIN\nTIMES SQUARE, 1940s' + (E.under ? '\nUNDER THE PUDDLE' : ''); },
+  state() { return { rain: +E.rain.toFixed(2), under: E.under, storm: !!E.storm, ult: !!E.ult, on: Array.from(E.on).map(v => +v.toFixed(2)) }; },
+  sound: Snd,
+});
+}
+GWPrint.load(PIC, start);
+if (GW.qp.has('debug')) window.__nr = { E, Snd, lightning, storm, surge, puddle, ultimate };
+})();
+</script>
+</body>
+</html>

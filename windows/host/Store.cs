@@ -1,16 +1,17 @@
-// Settings on disk (%APPDATA%\CrimsonEye\config.json holds only the values that differ from the defaults, the same
-// thing the page persists) and a small log (%LOCALAPPDATA%\CrimsonEye\log.txt).
+// Settings on disk (%APPDATA%\Glyphwall\config.json holds only the values that differ from the defaults, the same
+// thing the page persists) and a small log (%LOCALAPPDATA%\Glyphwall\log.txt).
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Web.Script.Serialization;
 
 namespace CrimsonEye
 {
     static class Paths
     {
-        public static readonly string Config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CrimsonEye");
-        public static readonly string Local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrimsonEye");
+        public static readonly string Config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Glyphwall");
+        public static readonly string Local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Glyphwall");
         public static readonly string WebViewData = Path.Combine(Local, "WebView2");
         public static string Web { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web"); } }
         public static string IndexUrl { get { return new Uri(Path.Combine(Web, "index.html")).AbsoluteUri; } }
@@ -41,11 +42,34 @@ namespace CrimsonEye
             catch (Exception ex) { Log.Write("write " + file + ": " + ex.Message); }
         }
 
-        static string ConfigFile { get { return Path.Combine(Paths.Config, "config.json"); } }
+        // Use only the wallpaper directories shipped with the app. Import old eye settings once.
+        public static readonly string[] Ids = Directory.GetDirectories(Path.Combine(Paths.Web, "wallpapers"))
+            .Where(d => File.Exists(Path.Combine(d, "index.html")) && File.Exists(Path.Combine(d, "schema.js")))
+            .Select(d => Path.GetFileName(d)).ToArray();
+        public static void ImportEye()
+        {
+            var old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CrimsonEye", "config.json");
+            if (FirstRun && File.Exists(old) && !File.Exists(ConfigFile("crimson-eye"))) Save("crimson-eye", Read(old));
+        }
+        public static string Active
+        {
+            get
+            {
+                var id = HostString("active", "");
+                return Ids.Contains(id) ? id : "crimson-eye";
+            }
+            set { if (Ids.Contains(value)) SetHost("active", value); }
+        }
+        static string ConfigFile(string id) { return Path.Combine(Paths.Config, id == "crimson-eye" ? "config.json" : id + ".json"); }
+        public static void Save(string id, Dictionary<string, object> values)
+        {
+            if (Ids.Contains(id)) Write(ConfigFile(id), values);
+        }
+        public static object Configs { get { return Ids.ToDictionary(id => id, id => Read(ConfigFile(id))); } }
         static string HostFile { get { return Path.Combine(Paths.Config, "host.json"); } }
 
         public static bool FirstRun { get { return !File.Exists(HostFile); } }
-        public static Dictionary<string, object> Diff { get { return Read(ConfigFile); } set { Write(ConfigFile, value); } }
+        public static Dictionary<string, object> Diff { get { return Read(ConfigFile(Active)); } set { Save(Active, value); } }
 
         public static Dictionary<string, object> Host { get { return Read(HostFile); } }
         public static void SetHost(string key, object value) { var h = Host; h[key] = value; Write(HostFile, h); }

@@ -1,44 +1,90 @@
-// Crimson Eye — macOS host.
+// Glyphwall — macOS host.
 //
-// Puts the web renderer (web/index.html) behind the desktop icons on every screen.
-// The wallpaper windows ignore the mouse; the app polls the cursor position and listens
-// to global mouse events, and forwards clicks only when they land on the bare desktop.
+// Puts one wallpaper from the library (web/wallpapers/<id>/index.html) behind the desktop icons on every
+// screen, and opens the library (web/index.html) in a window to pick one and customise it.
+// The wallpaper windows ignore the mouse; the app polls the cursor position and listens to global mouse
+// events, and forwards clicks only when they land on the bare desktop.
 
 import Cocoa
 import WebKit
 import ServiceManagement
+import JavaScriptCore
 
-let kConfigKey = "config.v1"
+let kConfigsKey = "configs.v1"      // { wallpaper id: settings that differ from its defaults }
+let kActiveKey = "active"
 let kPausedKey = "paused"
+let kOldBundle = "app.crimsoneye.wallpaper"   // the app's name before it became a library
 
-// MARK: - Shared settings
-
-final class Settings {
-    static let shared = Settings()
-    /// Only the values that differ from the defaults (what the page persists).
-    var diff: [String: Any] {
-        get {
-            guard let s = UserDefaults.standard.string(forKey: kConfigKey),
-                  let d = s.data(using: .utf8),
-                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
-            return o
-        }
-        set {
-            if let d = try? JSONSerialization.data(withJSONObject: newValue), let s = String(data: d, encoding: .utf8) {
-                UserDefaults.standard.set(s, forKey: kConfigKey)
-            }
-        }
-    }
-    func json(_ o: Any) -> String {
-        guard let d = try? JSONSerialization.data(withJSONObject: o), let s = String(data: d, encoding: .utf8) else { return "{}" }
-        return s
-    }
-}
+// MARK: - The library on disk
 
 func webRoot() -> URL {
     if let r = Bundle.main.resourceURL?.appendingPathComponent("web"), FileManager.default.fileExists(atPath: r.appendingPathComponent("index.html").path) { return r }
     // Running unbundled during development: ../web next to the executable's folder.
     return URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("../web").standardized
+}
+
+struct Wallpaper { let id: String; let name: String }
+
+/// The wallpapers the library ships, read from web/catalog.js (the same list the library page shows).
+let catalog: [Wallpaper] = {
+    let url = webRoot().appendingPathComponent("catalog.js")
+    guard let src = try? String(contentsOf: url, encoding: .utf8), let ctx = JSContext() else { return [] }
+    ctx.evaluateScript("var window = this;")
+    ctx.evaluateScript(src)
+    guard let list = ctx.evaluateScript("JSON.stringify((window.GLYPHWALL||{}).wallpapers||[])")?.toString(),
+          let d = list.data(using: .utf8), let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return [] }
+    return arr.compactMap { o in
+        guard let id = o["id"] as? String, let name = o["name"] as? String else { return nil }
+        return Wallpaper(id: id, name: name)
+    }
+}()
+
+// MARK: - Settings
+
+final class Settings {
+    static let shared = Settings()
+    let ud = UserDefaults.standard
+
+    /// Every wallpaper's settings, as the differences from its defaults (what the pages persist).
+    var configs: [String: [String: Any]] {
+        get {
+            guard let s = ud.string(forKey: kConfigsKey), let d = s.data(using: .utf8),
+                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: [String: Any]] else { return [:] }
+            return o
+        }
+        set { ud.set(json(newValue), forKey: kConfigsKey) }
+    }
+    func config(_ id: String) -> [String: Any] { configs[id] ?? [:] }
+    func setConfig(_ id: String, _ diff: [String: Any]) { var c = configs; c[id] = diff; configs = c }
+
+    var active: String {
+        get {
+            let a = ud.string(forKey: kActiveKey) ?? ""
+            if catalog.contains(where: { $0.id == a }) { return a }
+            return catalog.first?.id ?? "event-horizon"
+        }
+        set { ud.set(newValue, forKey: kActiveKey) }
+    }
+
+    /// Crimson Eye's settings from before the rename come along, and it stays your wallpaper.
+    func migrate() {
+        guard !ud.bool(forKey: "migrated.v1") else { return }
+        ud.set(true, forKey: "migrated.v1")
+        guard let old = UserDefaults(suiteName: kOldBundle) else { return }
+        if let s = old.string(forKey: "config.v1"), let d = s.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            setConfig("crimson-eye", o)
+        }
+        if old.object(forKey: "config.v1") != nil || old.object(forKey: "paused") != nil {
+            if ud.string(forKey: kActiveKey) == nil { active = "crimson-eye" }
+            if old.bool(forKey: "paused") { ud.set(true, forKey: kPausedKey) }
+            if old.bool(forKey: "loginOptOut") { ud.set(true, forKey: "loginOptOut") }
+        }
+    }
+
+    func json(_ o: Any) -> String {
+        guard let d = try? JSONSerialization.data(withJSONObject: o), let s = String(data: d, encoding: .utf8) else { return "{}" }
+        return s
+    }
 }
 
 /// A WKWebView configured for the renderer: audio without a gesture, a host object injected
@@ -65,11 +111,11 @@ final class WallpaperWindow: NSWindow {
     let screenRef: NSScreen
     var occluded = false
 
-    init(screen: NSScreen, primary: Bool) {
+    init(screen: NSScreen, primary: Bool, wallpaper id: String) {
         screenRef = screen
         let menuBar = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
         let host: [String: Any] = [
-            "config": Settings.shared.diff,
+            "config": Settings.shared.config(id),
             "noAudio": !primary,
             "insetTop": menuBar,
             "paused": UserDefaults.standard.bool(forKey: kPausedKey),
@@ -88,7 +134,7 @@ final class WallpaperWindow: NSWindow {
         animationBehavior = .none
         contentView = web
         let root = webRoot()
-        web.loadFileURL(root.appendingPathComponent("index.html"), allowingReadAccessTo: root)
+        web.loadFileURL(root.appendingPathComponent("wallpapers/\(id)/index.html"), allowingReadAccessTo: root)
         orderFrontRegardless()
     }
     override var canBecomeKey: Bool { false }
@@ -102,8 +148,8 @@ final class WallpaperWindow: NSWindow {
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, NSWindowDelegate, NSMenuDelegate {
     var walls: [WallpaperWindow] = []
     var statusItem: NSStatusItem!
-    var settingsWindow: NSWindow?
-    var settingsWeb: WKWebView?
+    var libraryWindow: NSWindow?
+    var libraryWeb: WKWebView?
     var pollTimer: Timer?
     var lastMouse = NSPoint(x: -1, y: -1)
     var monitors: [Any] = []
@@ -112,12 +158,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var desktopCache: (t: TimeInterval, p: NSPoint, v: Bool) = (0, .zero, false)
     var mouseHeld = false
     var lastBlocker = ""
+    var actions: [String: [(String, String)]] = [:]       // each wallpaper's quick actions, as it reported them
+    var previewSound = false                               // the library is playing a preview's sound: the desktop keeps quiet
     let debugLog = UserDefaults.standard.bool(forKey: "debugLog")
 
-    /// Opt-in trace for support: `defaults write app.crimsoneye.wallpaper debugLog -bool true`.
+    /// Opt-in trace for support: `defaults write app.glyphwall debugLog -bool true`.
     func dlog(_ s: @autoclosure () -> String) {
         guard debugLog else { return }
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/CrimsonEye.log")
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Glyphwall.log")
         let line = "\(Date()) \(s())\n"
         if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
         else { try? line.write(to: url, atomically: true, encoding: .utf8) }
@@ -125,7 +173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let atLogin = launchedAtLogin()
-        dlog("launch: atLogin=\(atLogin) path=\(Bundle.main.bundlePath)")
+        dlog("launch: atLogin=\(atLogin) path=\(Bundle.main.bundlePath) wallpapers=\(catalog.map { $0.id })")
+        Settings.shared.migrate()
+        stopOldApp()
         buildMainMenu()
         buildWalls()
         buildMenu()
@@ -133,11 +183,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         observeSystem()
         ensureLoginItem()
         // Two ways to start: at login the wallpaper just appears, silently. Opening the app yourself (Launchpad,
-        // Spotlight, Finder, the disk image) is you wanting its window, so the Settings window comes up too.
+        // Spotlight, Finder, the disk image) is you wanting its window, so the library comes up too.
         if !atLogin {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 if !self.installedLocation && !UserDefaults.standard.bool(forKey: "declinedInstall") && self.offerInstall() { return }
-                self.openSettings()
+                self.offerRemoveOld()
+                self.openLibrary()
             }
         }
     }
@@ -156,6 +207,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return p.hasPrefix("/Applications/") || p.hasPrefix(NSHomeDirectory() + "/Applications/")
     }
 
+    /// The app this one replaces would put its own wallpaper over this one: it is asked to quit.
+    func stopOldApp() {
+        if CommandLine.arguments.contains("--keep-old") { return }      // development: run beside the old app
+        for a in NSRunningApplication.runningApplications(withBundleIdentifier: kOldBundle) {
+            dlog("quitting the old Crimson Eye app (pid \(a.processIdentifier))")
+            if !a.terminate() { a.forceTerminate() }
+        }
+    }
+
+    var oldAppURL: URL? {
+        for p in ["/Applications/Crimson Eye.app", NSHomeDirectory() + "/Applications/Crimson Eye.app"] where FileManager.default.fileExists(atPath: p) {
+            if Bundle(path: p)?.bundleIdentifier == kOldBundle { return URL(fileURLWithPath: p) }
+        }
+        return nil
+    }
+
+    /// The old Crimson Eye app would still start itself at login. Offers (once) to move it to the Bin.
+    func offerRemoveOld() {
+        guard let old = oldAppURL, !UserDefaults.standard.bool(forKey: "askedRemoveOld"), !CommandLine.arguments.contains("--keep-old") else { return }
+        UserDefaults.standard.set(true, forKey: "askedRemoveOld")
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Move the old Crimson Eye app to the Bin?"
+        a.informativeText = "Crimson Eye is now one of the wallpapers in Glyphwall, with your settings carried over. The old app would still start by itself at login and cover Glyphwall's wallpaper."
+        a.addButton(withTitle: "Move to Bin")
+        a.addButton(withTitle: "Keep It")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        stopOldApp()
+        do { try FileManager.default.trashItem(at: old, resultingItemURL: nil) }
+        catch {
+            let e = NSAlert()
+            e.messageText = "Could not move Crimson Eye to the Bin"
+            e.informativeText = "\(error.localizedDescription)\n\nYou can drag it from Applications to the Bin yourself."
+            e.runModal()
+        }
+    }
+
     /// The wallpaper is meant to always be there after you log in, so it registers itself as a login item
     /// (once it lives in Applications) and stays registered unless you turn "Open at Login" off yourself.
     func ensureLoginItem() {
@@ -172,8 +260,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func offerInstall() -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
-        a.messageText = "Move Crimson Eye to your Applications folder?"
-        a.informativeText = "From there it starts by itself every time you log in, and you can open its settings any time from Launchpad or Spotlight."
+        a.messageText = "Move Glyphwall to your Applications folder?"
+        a.informativeText = "From there it starts by itself every time you log in, and you can open the library any time from Launchpad or Spotlight."
+            + (oldAppURL != nil ? "\n\nThe old Crimson Eye app goes to the Bin: Crimson Eye is now one of the wallpapers in Glyphwall, with your settings carried over." : "")
         a.addButton(withTitle: "Move to Applications")
         a.addButton(withTitle: "Not Now")
         guard a.runModal() == .alertFirstButtonReturn else {
@@ -181,14 +270,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return false
         }
         let src = URL(fileURLWithPath: Bundle.main.bundlePath)
-        let dst = URL(fileURLWithPath: "/Applications/Crimson Eye.app")
+        let dst = URL(fileURLWithPath: "/Applications/Glyphwall.app")
         do {
             let fm = FileManager.default
+            if let old = oldAppURL { stopOldApp(); try? fm.trashItem(at: old, resultingItemURL: nil); UserDefaults.standard.set(true, forKey: "askedRemoveOld") }
             if fm.fileExists(atPath: dst.path) { try fm.trashItem(at: dst, resultingItemURL: nil) }
             try fm.copyItem(at: src, to: dst)
         } catch {
             let e = NSAlert()
-            e.messageText = "Could not copy Crimson Eye to Applications"
+            e.messageText = "Could not copy Glyphwall to Applications"
             e.informativeText = "\(error.localizedDescription)\n\nYou can drag it there yourself in Finder."
             e.runModal()
             return false
@@ -206,15 +296,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Crimson Eye", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "About Glyphwall", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Settings…", #selector(openSettings), ","))
+        appMenu.addItem(item("Library…", #selector(openLibrary), ","))
         let login = item("Open at Login", #selector(toggleLogin), ""); login.tag = 8; appMenu.addItem(login)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide Crimson Eye", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide Glyphwall", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(item("Quit Crimson Eye (stops the wallpaper)", #selector(quit), "q"))
+        appMenu.addItem(item("Quit Glyphwall (stops the wallpaper)", #selector(quit), "q"))
         appItem.submenu = appMenu
+        let editItem = NSMenuItem(); main.addItem(editItem)          // so ⌘C / ⌘V / ⌘A work in the library's fields
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
         let winItem = NSMenuItem(); main.addItem(winItem)
         let win = NSMenu(title: "Window")
         win.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -229,15 +326,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return true
     }
 
-    // Windows ------------------------------------------------------------------
+    // Wallpaper windows ----------------------------------------------------------
     func buildWalls() {
         walls.forEach { $0.orderOut(nil); $0.web.removeFromSuperview() }
+        let id = Settings.shared.active
         walls = NSScreen.screens.enumerated().map { (i, s) in
-            let w = WallpaperWindow(screen: s, primary: i == 0)
+            let w = WallpaperWindow(screen: s, primary: i == 0, wallpaper: id)
             w.delegate = self
             return w
         }
         applyPause()
+        fetchActions(id)
+    }
+
+    /// Asks the wallpaper for its quick actions once it has loaded, for the menu-bar menu.
+    func fetchActions(_ id: String, tries: Int = 8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self = self, let w = self.walls.first, Settings.shared.active == id else { return }
+            w.web.evaluateJavaScript("window.Glyphwall ? JSON.stringify(Glyphwall.actions()) : ''") { r, _ in
+                if let s = r as? String, let d = s.data(using: .utf8), let a = try? JSONSerialization.jsonObject(with: d) as? [[String]] {
+                    self.actions[id] = a.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+                    self.dlog("\(id) loaded: actions \(a.map { $0.first ?? "" })")
+                    if self.previewSound { w.js("window.Glyphwall && Glyphwall.mute(true)") }
+                } else if tries > 0 { self.fetchActions(id, tries: tries - 1) }
+            }
+        }
     }
 
     func broadcast(_ s: String) { walls.forEach { $0.js(s) } }
@@ -251,7 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applyPause() {
         for w in walls {
             let p = userPaused || systemPaused || w.occluded
-            w.js("window.CrimsonEye && CrimsonEye.pause(\(p))")
+            w.js("window.Glyphwall && Glyphwall.pause(\(p))")
         }
         if let item = statusItem?.menu?.item(withTag: 7) { item.state = userPaused ? .on : .off }
     }
@@ -259,7 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // Input --------------------------------------------------------------------
     func startInput() {
         // The cursor position is polled (30 Hz) rather than tracked by events: it needs no permission
-        // and keeps working over other apps, so the eye always follows.
+        // and keeps working over other apps, so the wallpaper always follows.
         pollTimer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in self?.pollMouse() }
         RunLoop.main.add(pollTimer!, forMode: .common)
 
@@ -279,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         for w in walls where !w.occluded {
             let f = w.screenRef.frame
             let x = p.x - f.minX, y = f.maxY - p.y
-            w.js("window.CrimsonEye && CrimsonEye.pointer(\(Int(x)),\(Int(y)))")
+            w.js("window.Glyphwall && Glyphwall.pointer(\(Int(x)),\(Int(y)))")
         }
     }
 
@@ -315,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let onDesk: Bool
         switch e.type {
         case .leftMouseUp:
-            if mouseHeld { mouseHeld = false; broadcast("window.CrimsonEye && CrimsonEye.input({t:'up',b:0})") }
+            if mouseHeld { mouseHeld = false; broadcast("window.Glyphwall && Glyphwall.input({t:'up',b:0})") }
             return
         default:
             onDesk = isDesktop(at: p)
@@ -328,16 +441,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             switch e.type {
             case .leftMouseDown:
                 mouseHeld = true
-                w.js("window.CrimsonEye && CrimsonEye.input({t:'down',b:0,x:\(x),y:\(y)})")
+                w.js("window.Glyphwall && Glyphwall.input({t:'down',b:0,x:\(x),y:\(y)})")
             case .rightMouseDown:
-                w.js("window.CrimsonEye && CrimsonEye.input({t:'down',b:2,x:\(x),y:\(y)})")
-            case .otherMouseDown where e.buttonNumber == 2:     // middle button: cross to the other side
-                w.js("window.CrimsonEye && CrimsonEye.input({t:'down',b:1,x:\(x),y:\(y)})")
+                w.js("window.Glyphwall && Glyphwall.input({t:'down',b:2,x:\(x),y:\(y)})")
+            case .otherMouseDown where e.buttonNumber == 2:
+                w.js("window.Glyphwall && Glyphwall.input({t:'down',b:1,x:\(x),y:\(y)})")
             case .scrollWheel:
                 var dy = -e.scrollingDeltaY
                 if !e.hasPreciseScrollingDeltas { dy *= 33 }
                 if abs(dy) < 0.5 { continue }
-                w.js("window.CrimsonEye && CrimsonEye.input({t:'wheel',dy:\(dy),mode:0})")
+                w.js("window.Glyphwall && Glyphwall.input({t:'wheel',dy:\(dy),mode:0})")
             default: break
             }
         }
@@ -346,6 +459,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // System events ------------------------------------------------------------
     func observeSystem() {
         let ws = NSWorkspace.shared.notificationCenter
+        // macOS may still start the old Crimson Eye app at login (its login item outlives it): it would cover this wallpaper.
+        ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, a.bundleIdentifier == kOldBundle { self?.stopOldApp() }
+        }
         let off: (Notification) -> Void = { [weak self] _ in self?.systemPaused = true; self?.applyPause() }
         let on: (Notification) -> Void = { [weak self] _ in self?.systemPaused = false; self?.applyPause() }
         ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: off)
@@ -365,75 +482,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     // Menu bar -----------------------------------------------------------------
+    // The menu is rebuilt each time it opens: the wallpaper list, and the quick actions of the one showing.
     func buildMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let b = statusItem.button {
-            let img = NSImage(systemSymbolName: "eye.circle", accessibilityDescription: "Crimson Eye")
+            let img = NSImage(systemSymbolName: "character.textbox", accessibilityDescription: "Glyphwall")
             img?.isTemplate = true
             b.image = img
         }
         let m = NSMenu()
         m.delegate = self
-        m.addItem(withTitle: "Crimson Eye", action: nil, keyEquivalent: "").isEnabled = false
-        m.addItem(.separator())
-        m.addItem(item("Settings…", #selector(openSettings), ","))
-        m.addItem(.separator())
-        m.addItem(item("Next Pattern", #selector(actNext), "n"))
-        m.addItem(item("Summon the Seal", #selector(actSeal), "e"))
-        m.addItem(item("A Hundred Eyes", #selector(actEyes), "y"))
-        m.addItem(item("Other Dimension (toggle)", #selector(actDimension), "d"))
-        m.addItem(item("Ultimate", #selector(actUltimate), "u"))
-        m.addItem(.separator())
-        let eyesItem = NSMenuItem(title: "Eyes", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        for n in 1...10 {
-            let it = item(n == 1 ? "1 eye" : "\(n) eyes", #selector(setEyes(_:)), ""); it.tag = 100 + n; sub.addItem(it)
-        }
-        eyesItem.submenu = sub
-        m.addItem(eyesItem)
-        let snd = item("Sound", #selector(toggleSound), ""); snd.tag = 5; m.addItem(snd)
-        m.addItem(.separator())
-        let pause = item("Pause Wallpaper", #selector(togglePause), "p"); pause.tag = 7; m.addItem(pause)
-        let login = item("Open at Login", #selector(toggleLogin), ""); login.tag = 8; m.addItem(login)
-        m.addItem(.separator())
-        m.addItem(item("Quit Crimson Eye", #selector(quit), "q"))
         statusItem.menu = m
+        fillMenu(m)
+    }
+    func fillMenu(_ m: NSMenu) {
+        m.removeAllItems()
+        let id = Settings.shared.active
+        let name = catalog.first(where: { $0.id == id })?.name ?? id
+        m.addItem(withTitle: "Glyphwall · \(name)", action: nil, keyEquivalent: "").isEnabled = false
+        m.addItem(.separator())
+        m.addItem(item("Library…", #selector(openLibrary), ","))
+        let wpItem = NSMenuItem(title: "Wallpaper", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for w in catalog {
+            let it = item(w.name, #selector(chooseWallpaper(_:)), ""); it.representedObject = w.id; it.state = w.id == id ? .on : .off
+            sub.addItem(it)
+        }
+        wpItem.submenu = sub
+        m.addItem(wpItem)
+        m.addItem(.separator())
+        for (i, (act, label)) in (actions[id] ?? []).enumerated() {
+            let it = item(label, #selector(runAction(_:)), i < 9 ? "\(i + 1)" : ""); it.representedObject = act
+            m.addItem(it)
+        }
+        let snd = item("Sound", #selector(toggleSound), ""); snd.tag = 5
+        snd.state = ((Settings.shared.config(id)["sound"] as? Bool) ?? true) ? .on : .off
+        m.addItem(snd)
+        m.addItem(.separator())
+        let pause = item("Pause Wallpaper", #selector(togglePause), "p"); pause.tag = 7; pause.state = userPaused ? .on : .off; m.addItem(pause)
+        let login = item("Open at Login", #selector(toggleLogin), ""); login.tag = 8
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        m.addItem(login)
+        m.addItem(.separator())
+        m.addItem(item("Quit Glyphwall", #selector(quit), "q"))
     }
     func item(_ t: String, _ a: Selector, _ k: String) -> NSMenuItem {
         let i = NSMenuItem(title: t, action: a, keyEquivalent: k); i.target = self; return i
     }
-    func menuWillOpen(_ menu: NSMenu) {
-        let d = Settings.shared.diff
-        let eyes = (d["eyes"] as? Int) ?? Int("\(d["eyes"] ?? 1)") ?? 1
-        if let sub = menu.items.first(where: { $0.title == "Eyes" })?.submenu {
-            for it in sub.items { it.state = it.tag == 100 + eyes ? .on : .off }
-        }
-        let sound = (d["sound"] as? Bool) ?? true
-        menu.item(withTag: 5)?.state = sound ? .on : .off
-        menu.item(withTag: 7)?.state = userPaused ? .on : .off
-        menu.item(withTag: 8)?.state = SMAppService.mainApp.status == .enabled ? .on : .off
-    }
+    func menuNeedsUpdate(_ menu: NSMenu) { if menu === statusItem.menu { fillMenu(menu) } }
 
-    func action(_ name: String) {
-        broadcast("window.CrimsonEye && CrimsonEye.action('\(name)')")
-        settingsWeb?.evaluateJavaScript("window.CrimsonEye && CrimsonEye.action('\(name)')", completionHandler: nil)
+    func jsString(_ s: String) -> String { Settings.shared.json([s]).dropFirst().dropLast().description }
+
+    @objc func runAction(_ sender: NSMenuItem) {
+        guard let act = sender.representedObject as? String else { return }
+        let js = "window.Glyphwall && Glyphwall.action(\(jsString(act)))"
+        broadcast(js)
     }
-    @objc func actNext() { action("next") }
-    @objc func actSeal() { action("seal") }
-    @objc func actEyes() { action("eyes") }
-    @objc func actDimension() { action("dimension") }
-    @objc func actUltimate() { action("ultimate") }
+    @objc func chooseWallpaper(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        apply(id)
+    }
+    func apply(_ id: String) {
+        guard catalog.contains(where: { $0.id == id }), id != Settings.shared.active || walls.isEmpty else { return }
+        Settings.shared.active = id
+        dlog("wallpaper: \(id)")
+        buildWalls()
+        libraryWeb?.evaluateJavaScript("window.GlyphwallLibrary && GlyphwallLibrary.setActive(\(jsString(id)))", completionHandler: nil)
+    }
 
     func setValue(_ k: String, _ v: Any) {
-        var d = Settings.shared.diff
+        let id = Settings.shared.active
+        var d = Settings.shared.config(id)
         d[k] = v
-        Settings.shared.diff = d
-        let js = "window.CrimsonEye && CrimsonEye.set(\(Settings.shared.json([k: v])))"
-        broadcast(js)
-        settingsWeb?.evaluateJavaScript(js, completionHandler: nil)
+        Settings.shared.setConfig(id, d)
+        broadcast("window.Glyphwall && Glyphwall.set(\(Settings.shared.json([k: v])))")
+        libraryWeb?.evaluateJavaScript("window.GlyphwallLibrary && GlyphwallLibrary.setConfig(\(jsString(id)), \(Settings.shared.json(d)))", completionHandler: nil)
     }
-    @objc func setEyes(_ sender: NSMenuItem) { setValue("eyes", sender.tag - 100) }
-    @objc func toggleSound() { setValue("sound", !((Settings.shared.diff["sound"] as? Bool) ?? true)) }
+    @objc func toggleSound() { setValue("sound", !((Settings.shared.config(Settings.shared.active)["sound"] as? Bool) ?? true)) }
     @objc func togglePause() {
         userPaused.toggle()
         UserDefaults.standard.set(userPaused, forKey: kPausedKey)
@@ -451,13 +576,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         } catch {
             let a = NSAlert()
             a.messageText = "Could not change the login item"
-            a.informativeText = "\(error.localizedDescription)\n\nMove Crimson Eye to the Applications folder and try again."
+            a.informativeText = "\(error.localizedDescription)\n\nMove Glyphwall to the Applications folder and try again."
             a.runModal()
         }
     }
     @objc func quit() { NSApp.terminate(nil) }
 
-    // Settings window ----------------------------------------------------------
+    // The library window ---------------------------------------------------------
     /// Brings the app and its window to the front. macOS may refuse to activate an app that was started in the
     /// background (login, a script), so the window is also ordered front by force.
     func raise(_ w: NSWindow) {
@@ -467,47 +592,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         w.orderFrontRegardless()
     }
 
-    @objc func openSettings() {
-        if let w = settingsWindow { if w.isMiniaturized { w.deminiaturize(nil) }; raise(w); return }
-        let rect = NSRect(x: 0, y: 0, width: 1200, height: 740)
+    @objc func openLibrary() {
+        if let w = libraryWindow { if w.isMiniaturized { w.deminiaturize(nil) }; raise(w); return }
+        let rect = NSRect(x: 0, y: 0, width: 1280, height: 800)
         let w = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        w.title = "Crimson Eye — Settings"
-        w.minSize = NSSize(width: 860, height: 560)
+        w.title = "Glyphwall"
+        w.minSize = NSSize(width: 900, height: 580)
         w.isReleasedWhenClosed = false
         w.delegate = self
-        w.backgroundColor = .black
+        w.backgroundColor = NSColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 1)
         w.appearance = NSAppearance(named: .darkAqua)
-        let host: [String: Any] = ["config": Settings.shared.diff, "preview": true, "noAudio": true, "platform": "macos"]
+        w.setFrameAutosaveName("GlyphwallLibrary")
+        let host: [String: Any] = [
+            "app": true, "configs": Settings.shared.configs, "active": Settings.shared.active, "platform": "macos",
+            "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+        ]
         let wv = makeWebView(frame: rect, host: host, handler: self)
         w.contentView = wv
         let root = webRoot()
-        wv.loadFileURL(root.appendingPathComponent("index.html"), allowingReadAccessTo: root)   // preview mode comes from the host object
-        w.center()
-        settingsWindow = w
-        settingsWeb = wv
+        wv.loadFileURL(root.appendingPathComponent("index.html"), allowingReadAccessTo: root)
+        if !w.setFrameUsingName("GlyphwallLibrary") { w.center() }
+        libraryWindow = w
+        libraryWeb = wv
         NSApp.setActivationPolicy(.regular)                         // show in the Dock and app switcher while open
         raise(w)
     }
     func windowWillClose(_ n: Notification) {
-        guard let w = n.object as? NSWindow, w === settingsWindow else { return }
-        settingsWeb?.configuration.userContentController.removeScriptMessageHandler(forName: "ce")
-        settingsWeb = nil
-        settingsWindow = nil
+        guard let w = n.object as? NSWindow, w === libraryWindow else { return }
+        libraryWeb?.configuration.userContentController.removeScriptMessageHandler(forName: "ce")
+        libraryWeb?.loadHTMLString("", baseURL: nil)                // the preview stops now, not when the view is freed
+        libraryWeb = nil
+        libraryWindow = nil
+        setPreviewSound(false)
         NSApp.setActivationPolicy(.accessory)
     }
 
     func userContentController(_ c: WKUserContentController, didReceive msg: WKScriptMessage) {
         guard let body = msg.body as? [String: Any], let type = body["type"] as? String else { return }
-        if type == "config" {
-            if let diff = body["config"] as? [String: Any] { Settings.shared.diff = diff }
-            if let ch = body["changed"] as? [String: Any], !ch.isEmpty { broadcast("window.CrimsonEye && CrimsonEye.set(\(Settings.shared.json(ch)))") }
-        } else if type == "action", let name = body["name"] as? String {
-            broadcast("window.CrimsonEye && CrimsonEye.action('\(name.filter { $0.isLetter })')")
+        let id = (body["id"] as? String) ?? Settings.shared.active
+        guard catalog.contains(where: { $0.id == id }) else { return }
+        let showing = id == Settings.shared.active
+        dlog("library: \(type) \(id)")
+        switch type {
+        case "config":
+            if let diff = body["config"] as? [String: Any] { Settings.shared.setConfig(id, diff) }
+            if showing, let ch = body["changed"] as? [String: Any], !ch.isEmpty { broadcast("window.Glyphwall && Glyphwall.set(\(Settings.shared.json(ch)))") }
+        case "action":
+            if showing, let name = body["name"] as? String { broadcast("window.Glyphwall && Glyphwall.action(\(jsString(name.filter { $0.isLetter || $0.isNumber })))") }
+        case "apply":
+            apply(id)
+        case "previewSound":
+            setPreviewSound((body["on"] as? Bool) ?? false)
+        case "ready":
+            if let a = body["actions"] as? [[String]] { actions[id] = a.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil } }
+        default: break
         }
     }
 
+    func setPreviewSound(_ on: Bool) {
+        guard on != previewSound else { return }
+        previewSound = on
+        broadcast("window.Glyphwall && Glyphwall.mute(\(on))")
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openSettings(); return true
+        openLibrary(); return true
     }
 }
 

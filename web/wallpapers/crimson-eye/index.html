@@ -1,0 +1,3073 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crimson Eye · Glyphwall</title>
+<style>
+  :root { --acc: #ff2a1a; --acc2: #ffb3aa; --bg: rgba(14, 5, 6, .88); --line: rgba(255, 70, 50, .2); --txt: #f1d9d5; --dim: #9c7b77; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  canvas { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; display: block; }
+  body.preview canvas { right: 340px; width: calc(100% - 340px); }
+  #hud {
+    position: fixed; top: 14px; right: 20px; pointer-events: none; white-space: pre; text-align: right;
+    font: 12px/1.35 Menlo, Consolas, "DejaVu Sans Mono", monospace; letter-spacing: .5px;
+    color: var(--hud, #ff3a2c); opacity: .82; text-shadow: 0 0 6px currentColor;
+  }
+  body.preview #hud { right: 360px; }
+  #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #ff3a2c;
+    font: 14px Menlo, Consolas, monospace; text-align: center; white-space: pre; }
+  #gear { position: fixed; right: 18px; bottom: 18px; width: 40px; height: 40px; border-radius: 50%; display: none;
+    border: 1px solid var(--line); background: var(--bg); color: var(--acc); font: 20px/38px sans-serif; text-align: center;
+    cursor: pointer; opacity: 0; transition: opacity .35s; padding: 0; }
+  #gear.show { opacity: .9; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: 340px; max-width: 92vw; box-sizing: border-box; z-index: 10;
+    background: var(--bg); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border-left: 1px solid var(--line);
+    color: var(--txt); font: 12px/1.4 -apple-system, "Segoe UI", system-ui, sans-serif; overflow-y: auto;
+    transform: translateX(105%); transition: transform .3s cubic-bezier(.2, .8, .2, 1); user-select: none; }
+  #panel.open { transform: none; }
+  #panel header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 16px 12px; background: linear-gradient(rgba(14, 5, 6, .97) 75%, rgba(14, 5, 6, 0)); }
+  #panel h1 { margin: 0; font: 700 14px/1 Menlo, Consolas, monospace; letter-spacing: 4px; color: var(--acc); text-shadow: 0 0 10px rgba(255, 40, 20, .6); }
+  #panel small { color: var(--dim); font: 10px Menlo, Consolas, monospace; letter-spacing: 1px; }
+  #panel .x { background: none; border: 0; color: var(--dim); font-size: 16px; cursor: pointer; padding: 4px 6px; }
+  #panel .x:hover { color: var(--acc); }
+  body.preview #panel .x { display: none; }
+  .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 16px 12px; }
+  .acts button, .foot button { background: rgba(255, 40, 20, .09); color: var(--acc2); border: 1px solid var(--line); border-radius: 6px;
+    padding: 7px 6px; font: 600 10.5px Menlo, Consolas, monospace; letter-spacing: 1px; cursor: pointer; text-transform: uppercase; }
+  .acts button:hover, .foot button:hover { background: rgba(255, 40, 20, .22); color: #fff; }
+  .acts button[data-act="ultimate"] { grid-column: span 2; color: #fff; background: linear-gradient(90deg, rgba(150, 0, 0, .55), rgba(255, 30, 10, .35)); }
+  details.grp { border-top: 1px solid var(--line); }
+  details.grp summary { cursor: pointer; list-style: none; padding: 11px 16px; font: 700 10.5px Menlo, Consolas, monospace; letter-spacing: 2.5px;
+    color: var(--acc2); text-transform: uppercase; }
+  details.grp summary::-webkit-details-marker { display: none; }
+  details.grp summary::before { content: '\25B8'; display: inline-block; width: 14px; color: var(--acc); transition: transform .2s; }
+  details.grp[open] summary::before { transform: rotate(90deg); }
+  .row { display: grid; grid-template-columns: 1fr 150px; align-items: center; gap: 10px; padding: 4px 16px 4px 30px; min-height: 26px; }
+  .row > label { color: var(--txt); }
+  .row output { color: var(--dim); font: 10px Menlo, Consolas, monospace; margin-left: 4px; }
+  .row select { width: 100%; background: #1c0b0c; color: var(--txt); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; }
+  .row input[type=range] { width: 100%; accent-color: var(--acc); }
+  .row input[type=color] { width: 44px; height: 22px; justify-self: end; border: 1px solid var(--line); border-radius: 4px; background: none; padding: 0; cursor: pointer; }
+  .sw { justify-self: end; position: relative; width: 34px; height: 18px; cursor: pointer; }
+  .sw input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .sw i { position: absolute; inset: 0; border-radius: 10px; background: #331617; border: 1px solid var(--line); transition: background .2s; }
+  .sw i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--dim); transition: transform .2s, background .2s; }
+  .sw input:checked + i { background: rgba(255, 40, 20, .45); }
+  .sw input:checked + i::after { transform: translateX(16px); background: #fff; }
+  .foot { border-top: 1px solid var(--line); padding: 12px 16px 24px; }
+  .foot button { width: 100%; }
+  .foot p { color: var(--dim); font-size: 10.5px; line-height: 1.6; margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+<div id="err"></div>
+<button id="gear" title="Settings (P)">&#9881;</button>
+<aside id="panel"></aside>
+<script src="schema.js"></script>
+<script>
+(() => {
+'use strict';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Configuration
+// ─────────────────────────────────────────────────────────────────────────────
+const S = window.CE_SCHEMA;
+const PATTERNS = S.PATTERNS, NP = PATTERNS.length;
+const PUPIL = [0.17, 0.17, 0.16, 0.19, 0.15, 0.13, 0.15, 0.12, 0.10, 0.15, 0.12, 0.13, 0.11, 0.12, 0.14, 0.17, 0.07, 0.13];
+const STAGES = ['DORMANT', 'AWAKENED', 'WRATH', 'CURSED', 'ABYSS'];
+const WHISPERS = ['I SEE YOU', 'DO NOT LOOK AWAY', 'IT IS WATCHING', 'BEHIND YOU', 'YOU CANNOT HIDE', 'OPEN YOUR EYES'];
+const ROMAN = ['I', 'II', 'III', 'IV', 'V'];
+const ETERNAL = PATTERNS.indexOf('ETERNAL');
+const STYLE_ID = { ascii: 0, dense: 1, shinobi: 2, binary: 3, blocks: 4, dots: 5, braille: 6, slashes: 7, pixels: 8 };
+const COLOR_KEYS = ['irisColor', 'scleraColor', 'veinColor', 'inkColor', 'glowColor', 'spellColor'];
+const ITEM = {};
+for (const g of S.SCHEMA) for (const it of g.items) ITEM[it.k] = it;
+
+const qp = new URLSearchParams(location.search);
+// Shown by the Glyphwall library, the page sits in a frame and its host settings come in the address's #part;
+// on its own (a wallpaper window, Lively, Wallpaper Engine, a browser) they are injected or absent.
+const EMBED = window.parent !== window;
+let HOST = null;
+if (EMBED) { try { HOST = location.hash.length > 1 ? JSON.parse(decodeURIComponent(location.hash.slice(1))) : null; } catch (e) { HOST = null; } }
+else HOST = window.__CE_HOST || null;
+const PREVIEW = qp.has('preview') || !!(HOST && HOST.preview);
+const STORE_KEY = 'crimsonEye.settings.v1';
+const nativeBridge = () => {
+  if (EMBED) return { postMessage: m => parent.postMessage({ glyphwall: m }, '*') };
+  const wk = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ce;   // a native window: say which wallpaper is talking
+  return wk ? { postMessage: m => wk.postMessage(Object.assign({ id: 'crimson-eye' }, m)) } : null;
+};
+let hosted = !!HOST || !!(window.chrome && window.chrome.webview) || typeof window.wallpaperRegisterAudioListener === 'function';
+
+function coerce(k, v) {
+  const d = S.DEFAULTS[k];
+  if (typeof d === 'number') { const n = parseFloat(v); return Number.isFinite(n) ? n : d; }
+  if (typeof d === 'boolean') return v === true || v === 1 || v === 'true' || v === '1';
+  return String(v);
+}
+
+const cfg = Object.assign({}, S.DEFAULTS);
+if (!HOST && !qp.has('fresh')) {
+  try { const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); if (s) for (const k in s) if (k in S.DEFAULTS) cfg[k] = coerce(k, s[k]); } catch (e) { /* private mode */ }
+}
+if (HOST && HOST.config) for (const k in HOST.config) if (k in S.DEFAULTS) cfg[k] = coerce(k, HOST.config[k]);
+for (const [k, v] of qp) if (k in S.DEFAULTS) cfg[k] = coerce(k, v);
+
+const DBG = {
+  dim: qp.has('dim'),
+  still: qp.has('still'), raw: qp.has('raw'),
+  look: qp.get('look') ? qp.get('look').split(',').map(Number) : null,
+  rot: qp.has('rot') ? +qp.get('rot') : null,
+  level: qp.has('lvl') ? +qp.get('lvl') : null,
+  cursor: qp.get('cur') ? qp.get('cur').split(',').map(Number) : null,
+  acts: (qp.get('act') || '').split(',').filter(Boolean).map(s => { const [n, t] = s.split('@'); return { n, t: +t || 0 }; }),
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Shaders
+//  Pass A renders the scene at one texel per text cell (4 or 8 sub-samples),
+//  decides what to draw in the cell and stores colour + a glyph code.
+//  Pass B draws the cells at full resolution in the chosen style.
+// ─────────────────────────────────────────────────────────────────────────────
+const VS = `#version 300 es
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+// Coming home from the other world, every text cell turns over like a card on a departures
+// board: first the far side (our world as the other eye saw it), then a riffle of random
+// letters, then home. Both passes need the same timing: pass A to pick what the cell shows,
+// pass B to draw the card narrowing as it turns edge-on.
+const FLIP_GLSL = `
+uniform vec4 uFlip;                               // centre (px), seconds since it began (z < 0: off), unused
+const float FLIP_N = 3.0, FLIP_DT = 0.065;        // cards per cell, seconds per card
+float flipS(vec2 cell, vec2 cpx) {                // how far this cell has turned, in cards: < 0 not yet, >= FLIP_N home
+  if (uFlip.z < 0.0) return 99.0;
+  // Row by row, like a departures board: each row of text turns over from the eye's column out to
+  // both edges, and the rows further from the eye start later, each with a lag of its own.
+  vec2 d = abs(cpx - uFlip.xy) / max(max(uFlip.xy, uRes - uFlip.xy), vec2(1.0));
+  float r = 0.58 * d.x + 0.42 * d.y + 0.07 * hash12(vec2(cell.y, 7.3)) * smoothstep(0.0, 0.08, d.y);
+  float t0 = 0.42 + 1.3 * pow(r, 1.3) + 0.015 * hash12(cell * 1.37 + 4.1);   // the eye at once, then rolling out
+  return (uFlip.z - t0) / FLIP_DT;
+}`;
+const FLIP_TOTAL = 2.4;                           // seconds until the last card has landed
+
+const FS_A = `#version 300 es
+precision highp float;
+precision highp int;
+out vec4 fragOut;
+
+uniform vec2 uGrid, uCell, uRes, uOff, uShake, uCursor, uSatPos;
+uniform float uUnit, uTime, uBgT;
+uniform int uEyes;
+uniform vec2 uEyeC;
+uniform float uEyeS, uAsym, uSpan;
+uniform vec2 uIrisA, uIrisB, uLids;
+uniform float uRotA, uRotB, uPupA, uPupB;
+uniform int uModeA, uPrevA, uModeB, uPrevB;
+uniform float uMorph, uBlur;
+uniform int uPatN, uPatS;
+uniform float uLevel, uAnger, uVeins, uPulse, uCharge;
+uniform float uGlitch, uFlash, uShock, uSeal, uSealHex, uDraw, uIgnite, uTwist, uNeg, uDark, uTears, uTearsA;
+uniform float uSigRot, uSpellScale, uSpells, uRunes, uTendril, uSmoke, uSatel, uPenta, uFlicker;
+uniform int uBEN;
+uniform vec4 uBE[16];
+uniform float uDrip, uTopY;
+uniform vec4 uTearX, uTearL, uTearH, uTearS;
+uniform vec4 uEyeP[10], uEyeQ[10];
+uniform float uDim, uExitR, uTunFade, uDimT, uWallEyes, uDimDen, uDimUlt;
+uniform vec4 uStrike;                             // a click's strike: seconds since (x < 0: off), strength, id, impact frame
+uniform float uDirOK;                             // the glyph atlas has the four line glyphs (dash, slash, bar, backslash)
+uniform vec2 uDimVP;
+uniform vec3 uZoom;                              // zoom into / out of the world: centre xy, scale          // eye cluster: (x, y, scale, tilt) and (gaze x, gaze y, openness, pattern offset)
+uniform vec3 uPIris, uPSclera, uPVein, uPBg, uPInk, uPGlow;      // the eye's palette
+uniform vec3 uQIris, uQSclera, uQVein, uQBg, uQInk, uQGlow;      // the other dimension's palette
+vec3 uIrisCol, uScleraCol, uVeinCol, uBgCol, uInkCol, uGlowCol;   // the palette of whichever world this pixel shows
+void usePal(float d) {
+  uIrisCol = mix(uPIris, uQIris, d); uScleraCol = mix(uPSclera, uQSclera, d); uVeinCol = mix(uPVein, uQVein, d);
+  uBgCol = mix(uPBg, uQBg, d); uInkCol = mix(uPInk, uQInk, d); uGlowCol = mix(uPGlow, uQGlow, d);
+}
+uniform float uSat, uBright, uGamma;
+uniform int uStyle, uSamples;
+uniform float uRampN, uDirBase, uEdges, uShadeMin;
+
+#define PI 3.14159265
+#define TAU 6.28318531
+const float IRIS_R = 0.55;
+float gSoft;
+
+float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float hash13(vec3 p3) { p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
+${FLIP_GLSL}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
+}
+float vnoise3(vec3 p) {
+  vec3 i = floor(p), f = fract(p); vec3 u = f * f * (3.0 - 2.0 * f);
+  float a = mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), u.x), mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), u.x), u.y);
+  float b = mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), u.x), mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), u.x), u.y);
+  return mix(a, b, u.z);
+}
+float fbm(vec2 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; }
+  return s / 0.9375;
+}
+float fbm3(vec2 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 3; i++) { s += a * vnoise(p); p = p * 2.07 + vec2(13.7, 7.9); a *= 0.5; }
+  return s / 0.875;
+}
+vec2 rot(vec2 p, float a) { float c = cos(a), s = sin(a); return vec2(c * p.x - s * p.y, s * p.x + c * p.y); }
+vec2 dir2(float a) { return vec2(cos(a), sin(a)); }
+float wrapPi(float a) { return mod(a + PI, TAU) - PI; }
+float stroke(float d, float w, float aa) { return 1.0 - smoothstep(w - aa, w + aa, abs(d)); }
+float fill(float d, float aa) { return 1.0 - smoothstep(-aa, aa, d); }
+float sdSeg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
+float sdTri(vec2 p, float r) {
+  const float k = 1.7320508;
+  p.x = abs(p.x) - r; p.y = p.y + r / k;
+  if (p.x + k * p.y > 0.0) p = vec2(p.x - k * p.y, -k * p.x - p.y) * 0.5;
+  p.x -= clamp(p.x, -2.0 * r, 0.0);
+  return -length(p) * sign(p.y);
+}
+float starLines(vec2 p, float R, float ang0) {          // pentagram: five chords skipping one vertex
+  float d = 1e3;
+  for (int k = 0; k < 5; k++) {
+    float a0 = ang0 + float(k) * TAU / 5.0;
+    d = min(d, sdSeg(p, R * dir2(a0), R * dir2(a0 + 2.0 * TAU / 5.0)));
+  }
+  return d;
+}
+
+// Tomoe (magatama): half of a disc plus a round head, minus a hollow that carves the tail to a
+// sharp point. The head sits on the ring; the tail curls behind it, against the direction of spin.
+float tomoe(vec2 q, float ringR, float ang, float R, float aa) {
+  vec2 n = dir2(ang), t = vec2(-n.y, n.x);
+  vec2 d = q - ringR * n;
+  vec2 L = vec2(dot(d, n), 0.5 * R - dot(d, t));
+  float body = max(length(L) - R, -L.x);
+  float hollow = length(L - vec2(0.0, -0.45 * R)) - 0.55 * R;
+  float head = length(L - vec2(0.0, 0.5 * R)) - 0.5 * R;
+  return fill(min(max(body, -hollow), head), aa);
+}
+
+const vec3 CRATER[5] = vec3[5](vec3(0.35, 0.42, 0.13), vec3(-0.47, 0.18, 0.09), vec3(-0.08, -0.52, 0.15), vec3(0.52, -0.22, 0.07), vec3(-0.40, -0.30, 0.06));
+
+// Iris patterns. x = dark ink, y = bright line work. q is iris-normalised (limbus at r = 1) and already rotated.
+vec2 pattern(int m, vec2 q, float aa, float rotA) {
+  float r = length(q), a = atan(q.y, q.x);
+  float ra = aa / max(r, 0.05);
+  float ink = 0.0, lit = 0.0;
+  if (m < 3) {                                   // 1 / 2 / 3 tomoe
+    ink = stroke(r - 0.60, 0.026, aa);
+    float n = float(m + 1);
+    for (int k = 0; k < 3; k++) {
+      if (k > m) break;
+      ink = max(ink, tomoe(q, 0.60, 1.5708 + float(k) * TAU / n, 0.31, aa));
+    }
+  } else if (m == 3) {                           // blood seal: toothed ring + three scythes
+    float tooth = smoothstep(0.25, 0.9, 0.5 + 0.5 * cos(a * 7.0));
+    ink = fill(r - (0.50 + 0.11 * tooth), aa) * (1.0 - fill(r - 0.31, aa));
+    lit = stroke(r - 0.275, 0.02, aa);
+    ink = max(ink, stroke(r - 0.84, 0.016, aa));
+    float sec = TAU / 3.0;
+    float sa = mod(a + 0.4, sec) / sec;
+    float th = smoothstep(0.0, 0.3, sa) * (1.0 - smoothstep(0.62, 0.95, sa));
+    ink = max(ink, stroke(r - (0.64 + 0.22 * sa), 0.065 * th, aa));
+  } else if (m == 4) {                           // pinwheel: three curved blades
+    for (int k = 0; k < 3; k++) {
+      float phi = wrapPi(a + 2.5 * r - float(k) * TAU / 3.0 - 0.6);
+      float w = 0.60 * pow(max(1.0 - r / 0.96, 0.0), 0.72);
+      ink = max(ink, (1.0 - smoothstep(w - ra, w + ra, abs(phi))) * step(r, 0.97));
+    }
+    ink = max(ink, fill(r - 0.27, aa));
+    ink = max(ink, stroke(r - 0.955, 0.014, aa));
+    lit = stroke(r - 0.30, 0.012, aa) * 0.6;
+  } else if (m == 5) {                           // triquetra: Reuleaux core, linked rings, spokes
+    float d = -1e3, circ = 0.0, spokes = 0.0;
+    for (int k = 0; k < 3; k++) {
+      vec2 dv = dir2(1.5708 + float(k) * TAU / 3.0);
+      vec2 v = 0.42 * dv;
+      d = max(d, length(q - v) - 0.7275);
+      circ = max(circ, stroke(length(q + 0.5 * v) - 0.52, 0.014, aa));
+      float along = dot(q, dv), perp = abs(dot(q, vec2(-dv.y, dv.x)));
+      spokes = max(spokes, stroke(perp, 0.016, aa) * step(0.42, along) * step(along, 0.95));
+      lit = max(lit, stroke(length(q - v) - 0.085, 0.018, aa));
+    }
+    ink = max(fill(d, aa), max(circ * 0.9, spokes));
+    ink = max(ink, stroke(r - 0.95, 0.014, aa));
+    lit = max(lit, stroke(r - 0.24, 0.016, aa));
+  } else if (m == 6) {                           // hexagram seal
+    const float k3 = 0.8660254;
+    float t1 = sdTri(q, 0.84 * k3), t2 = sdTri(vec2(q.x, -q.y), 0.84 * k3);
+    ink = max(stroke(t1, 0.022, aa), stroke(t2, 0.022, aa));
+    ink = max(ink, stroke(r - 0.90, 0.02, aa));
+    ink = max(ink, stroke(r - 0.40, 0.014, aa));
+    ink = max(ink, 0.5 * fill(max(t1, t2), aa));
+    for (int k = 0; k < 6; k++) lit = max(lit, fill(length(q - 0.84 * dir2(1.5708 + float(k) * TAU / 6.0)) - 0.05, aa));
+  } else if (m == 7) {                           // six curved blades with bright spines
+    float a2 = a - 1.1 * r;
+    float petal = pow(0.5 + 0.5 * cos(6.0 * a2), 3.0);
+    float rb = 0.2 + 0.74 * petal;
+    ink = fill(r - rb, aa * 1.5) * step(r, 0.97);
+    float spine = abs(wrapPi(6.0 * a2)) / 6.0 * r;
+    lit = stroke(spine, 0.011, aa) * smoothstep(0.3, 0.45, r) * fill(r - rb + 0.07, aa);
+    ink = max(ink, stroke(r - 0.95, 0.014, aa));
+    lit = max(lit, stroke(r - 0.2, 0.015, aa));
+  } else if (m == 8) {                           // ripple: concentric rings, counter-rotating tomoe
+    for (int k = 0; k < 4; k++) ink = max(ink, stroke(r - (0.27 + 0.19 * float(k)), 0.015, aa));
+    vec2 q2 = rot(q, 1.6 * rotA);
+    q2.y = -q2.y;
+    for (int k = 0; k < 3; k++) {
+      ink = max(ink, tomoe(q, 0.46, 1.5708 + float(k) * TAU / 3.0, 0.17, aa));
+      ink = max(ink, tomoe(q2, 0.84, 0.5 + float(k) * TAU / 3.0, 0.15, aa));
+    }
+  } else if (m == 9) {                           // eclipse: black ring, bright crescent, three moons
+    ink = fill(r - 0.80, aa) * (1.0 - fill(r - 0.50, aa));
+    lit = stroke(r - 0.65, 0.05, aa) * smoothstep(0.15, 0.95, cos(a - 0.6));
+    ink *= 1.0 - lit;
+    for (int k = 0; k < 3; k++) ink = max(ink, fill(length(q - 0.9 * dir2(2.1 + float(k) * TAU / 3.0)) - 0.06, aa));
+    lit = max(lit, 0.7 * stroke(r - 0.40, 0.012, aa));
+  } else if (m == 10) {                          // vortex: five logarithmic spiral arms
+    float sp = a + 2.4 * log(max(r, 0.02));
+    float arm = abs(wrapPi(5.0 * sp)) / 5.0;
+    float w = 0.05 + 0.30 * (1.0 - r);
+    ink = (1.0 - smoothstep(w - ra * 1.5, w + ra * 1.5, arm)) * step(r, 0.97) * smoothstep(0.1, 0.24, r);
+    ink = max(ink, stroke(r - 0.955, 0.016, aa));
+    lit = 0.6 * stroke(r - 0.30, 0.012, aa);
+  } else if (m == 11) {                          // thorn crown: eight inward thorns
+    float a2 = a + 0.55 * r;
+    float ph = abs(wrapPi(8.0 * a2)) / 8.0;
+    float tl = clamp((r - 0.40) / 0.55, 0.0, 1.0);
+    float wa = 0.19 * tl;
+    ink = (1.0 - smoothstep(wa - ra, wa + ra, ph)) * step(0.40, r) * step(r, 0.96);
+    lit = stroke(ph * r, 0.007, aa) * step(0.5, r) * step(r, 0.9) * step(ph, wa * 0.7);
+    ink = max(ink, stroke(r - 0.955, 0.028, aa));
+    ink = max(ink, stroke(r - 0.33, 0.018, aa));
+  } else if (m == 12) {                          // lotus: five petals
+    for (int k = 0; k < 5; k++) {
+      vec2 lq = rot(q, -(1.5708 + float(k) * TAU / 5.0));
+      vec2 e = (lq - vec2(0.52, 0.0)) / vec2(0.40, 0.19);
+      float d = (length(e) - 1.0) * 0.19;
+      ink = max(ink, stroke(d, 0.018, aa));
+      ink = max(ink, 0.5 * fill(d, aa) * smoothstep(0.25, 0.9, lq.x));
+      lit = max(lit, stroke(lq.y, 0.008, aa) * step(0.25, lq.x) * step(lq.x, 0.8) * fill(d, aa));
+    }
+    ink = max(ink, stroke(r - 0.95, 0.014, aa));
+  } else if (m == 13) {                          // pentacle
+    float d = starLines(q, 0.86, 1.5708);
+    ink = stroke(d, 0.026, aa);
+    ink = max(ink, stroke(r - 0.93, 0.022, aa));
+    ink = max(ink, stroke(r - 0.985, 0.01, aa));
+    float pa = mod(a - 1.5708 + PI / 5.0, TAU / 5.0) - PI / 5.0;
+    ink = max(ink, 0.45 * fill(r * cos(pa) - 0.309 * 0.86, aa));
+    for (int k = 0; k < 5; k++) lit = max(lit, fill(length(q - 0.86 * dir2(1.5708 + float(k) * TAU / 5.0)) - 0.045, aa));
+  } else if (m == 14) {                          // five scythes
+    for (int k = 0; k < 5; k++) {
+      float ang = 1.5708 + float(k) * TAU / 5.0;
+      vec2 c = 0.52 * dir2(ang);
+      float cr = max(length(q - c) - 0.33, -(length(q - c - 0.15 * dir2(ang + 1.9)) - 0.30));
+      ink = max(ink, fill(cr, aa) * step(r, 0.97));
+    }
+    ink = max(ink, fill(r - 0.2, aa));
+    lit = stroke(r - 0.23, 0.012, aa);
+    ink = max(ink, stroke(r - 0.955, 0.016, aa));
+  } else if (m == 15) {                          // serpent: radial fibres, dark rim, slit pupil
+    ink = smoothstep(0.80, 0.98, r) * 0.85;
+    lit = pow(0.5 + 0.5 * cos(a * 36.0 + 3.0 * vnoise(q * 6.0)), 6.0) * smoothstep(0.22, 0.45, r) * smoothstep(0.9, 0.6, r) * 0.55;
+  } else if (m == 16) {                          // blood moon: craters and a dark corona
+    for (int k = 0; k < 5; k++) {
+      float dc = length(q - CRATER[k].xy) - CRATER[k].z;
+      ink = max(ink, 0.65 * stroke(dc, 0.016, aa));
+      ink = max(ink, 0.25 * fill(dc, aa));
+    }
+    ink = max(ink, smoothstep(0.76, 1.0, r));
+    lit = 0.8 * stroke(r - 0.79, 0.02, aa);
+  } else {                                       // eternal: three hooked scythes chained to a ring, laced with thin spirals
+    ink = fill(abs(r - 0.25) - 0.05, aa);
+    for (int k = 0; k < 3; k++) {
+      float ang = 1.5708 + float(k) * TAU / 3.0;
+      vec2 c = 0.5 * dir2(ang);
+      float sc = max(length(q - c) - 0.34, -(length(q - c - 0.17 * dir2(ang + 1.75)) - 0.31));
+      sc = max(sc, r - 0.93);
+      ink = max(ink, fill(sc, aa));
+      lit = max(lit, stroke(sc - 0.04, 0.013, aa) * step(r, 0.9) * step(0.32, r));     // red-hot rim beside each blade
+      float sp = wrapPi(a - ang - 1.05 - 2.3 * (r - 0.3)) * r;
+      ink = max(ink, stroke(sp, 0.017, aa) * smoothstep(0.28, 0.34, r) * step(r, 0.95));
+    }
+    ink = max(ink, 0.5 * pow(0.5 + 0.5 * cos(a * 26.0 + 4.0 * vnoise(q * 5.0)), 10.0) * smoothstep(0.35, 0.9, r));  // bloodshot
+    ink = max(ink, 0.9 * smoothstep(0.84, 1.0, r));
+    ink = max(ink, stroke(r - 0.955, 0.02, aa));
+  }
+  return vec2(ink, lit);
+}
+
+vec3 irisColor(vec2 q, float aa, int mNew, int mOld, float rotA, float pupil) {
+  float r = length(q);
+  vec2 dir = q / max(r, 1e-4);
+  float fib = vnoise(dir * 22.0 + vec2(r * 2.5, -r * 1.5)) * 0.6 + vnoise(dir * 48.0 + r * 3.0) * 0.4;
+  float v = 0.80 + 0.16 * (fib - 0.5);
+  v *= mix(1.0, 0.22, smoothstep(0.80, 1.0, r));
+  v += 0.25 * exp(-pow((r - pupil - 0.12) / 0.09, 2.0));
+  float a0 = atan(q.y, q.x);
+  v -= 0.2 * smoothstep(0.6, 0.85, vnoise(q * 7.5 + 3.0)) * smoothstep(0.3, 0.5, r) * smoothstep(0.95, 0.72, r);   // crypts
+  v += 0.12 * exp(-pow((r - 0.42 - 0.035 * sin(a0 * 13.0)) / 0.025, 2.0));                                        // collarette
+  vec3 col = uIrisCol * v * (1.0 + 0.2 * uAnger + 0.6 * uCharge);
+  // Pattern: one call site inside a loop (keeps the shader small for Direct3D compilers).
+  // Spinning fast smears it into a ring (angular blur); a mode change morphs old to new.
+  vec2 pat = vec2(0.0);
+  for (int i = 0; i < uPatN; i++) {
+    int pj = i / uPatS;
+    int sj = i - pj * uPatS;
+    bool isNew = pj == 0;
+    float k = isNew ? uMorph : 1.0 - uMorph;
+    float sc = isNew ? mix(0.3, 1.0, uMorph) : mix(1.0, 1.7, uMorph);
+    float ang = rotA + (uPatS > 1 ? uBlur * (float(sj) / float(uPatS - 1) - 0.5) : 0.0);
+    vec2 qq = rot(q, -ang) / sc;
+    vec2 v2 = pattern(isNew ? mNew : mOld, qq, aa / sc, ang);
+    pat += v2 * k * step(length(qq), 1.05) / float(uPatS);
+  }
+  col = mix(col, uInkCol, clamp(pat.x, 0.0, 1.0) * 0.96);
+  col += uGlowCol * pat.y * 0.8;
+  int pmode = uMorph > 0.5 ? mNew : mOld;
+  float pd = pmode == 15 ? (length(q / vec2(0.28, 2.2)) - pupil) * 0.28
+                         : r - pupil * (1.0 + 0.04 * sin(atan(q.y, q.x) * 3.0 + uTime * 0.7));
+  float pm = fill(pd, aa);
+  col = mix(col, uInkCol * 0.4, pm);
+  col += uGlowCol * 0.35 * stroke(pd - 0.025, 0.012, aa) * (1.0 - pm);
+  vec2 h1 = q - vec2(-0.36, 0.38), h2 = q - vec2(0.3, -0.34);
+  col += vec3(1.0, 0.96, 0.96) * 1.1 * exp(-dot(h1, h1) / 0.010);
+  col += vec3(1.0, 0.92, 0.92) * 0.35 * exp(-dot(h2, h2) / 0.004);
+  return col;
+}
+
+// Blood vessels: one wobbling, tapering vessel per angular sector around the iris, with a side branch.
+// Only the own sector and its two neighbours are checked, so the cost stays flat.
+float vessels(float a, float r, float N, float seed, float wob, float w0, float w1, float actv, float rmin) {
+  float sec = TAU / N;
+  float fi = floor(a / sec);
+  float best = 0.0;
+  for (int j = -1; j <= 1; j++) {
+    float id = fi + float(j);
+    float idw = mod(id, N);
+    float h = hash12(vec2(idw, seed));
+    if (h > actv) continue;
+    float h2 = hash12(vec2(idw, seed + 3.1));
+    float r0 = rmin + 0.12 * h2;
+    float th = (id + 0.5 + (h - 0.5) * 0.5) * sec + wob * sec * (0.45 * sin(r * 6.0 + h * 40.0) + 0.2 * sin(r * 15.0 + h2 * 30.0));
+    float w = w0 + w1 * max(r - r0, 0.0);
+    float v = (1.0 - smoothstep(w * 0.45, w, abs(wrapPi(a - th)) * r)) * smoothstep(r0, r0 + 0.05, r);
+    float rb = r0 + 0.12 + 0.25 * h2;
+    if (r > rb) {
+      float thb = th + (r - rb) * (h2 > 0.5 ? 0.9 : -0.9) * sec;
+      v = max(v, 0.85 * (1.0 - smoothstep(w * 0.3, w * 0.7, abs(wrapPi(a - thb)) * r)));
+    }
+    best = max(best, v);
+  }
+  return best;
+}
+
+// The white of the eye: pale, shaded toward the lids, with vessels that run toward the iris.
+// Anger turns it pink and makes the vessels thicker, darker and more numerous.
+vec3 scleraColor(vec2 p, float dIn, vec2 iris) {
+  float depth = smoothstep(0.0, 0.22, dIn);
+  float ang = clamp(uAnger, 0.0, 1.6);
+  vec3 base = mix(uScleraCol, mix(uScleraCol, uVeinCol, 0.42) * 1.08, clamp(ang * 0.7, 0.0, 0.9));
+  vec3 col = base * mix(0.6, 1.0, depth);
+  col *= 1.0 - 0.16 * smoothstep(0.55, 1.0, abs(p.x));
+  vec2 d = (p - iris) * vec2(1.0, 1.25);
+  float r = length(d), a = atan(d.y, d.x);
+  float vw = uVeins * (1.0 + 0.6 * ang);
+  float v1 = vessels(a, r, 26.0, 1.7, 1.2, 0.009 * vw, 0.05 * vw, 0.68 + 0.3 * min(ang, 1.0), 0.565);
+  float v2 = vessels(a + 0.07, r, 50.0, 7.3, 1.5, 0.003 * vw, 0.03 * vw, 0.3 + 0.6 * min(ang, 1.0), 0.66);
+  float veins = clamp(max(v1, 0.85 * v2), 0.0, 1.0) * (0.85 + 0.15 * uPulse) * (0.6 + 0.4 * smoothstep(0.1, 0.8, abs(p.x)));
+  vec3 vc = uVeinCol * mix(1.0, 0.45, clamp(ang, 0.0, 1.0));
+  col = mix(col, vc, veins * 0.95);
+  col = mix(col, uVeinCol * 0.85, 0.12 * smoothstep(0.75, 1.0, abs(p.x)) * (0.4 + 0.6 * ang));
+  col = mix(col, mix(uIrisCol, vec3(1.0), 0.45), 0.15 * (1.0 - depth));
+  return col;
+}
+
+float sealShape(vec2 p, float aa) {             // flashes around the eye after a change
+  vec2 sp = rot(p, -uSigRot * 3.0);
+  float r = length(sp);
+  float s = stroke(r - 1.2, 0.014, aa);
+  s = max(s, 0.6 * stroke(r - 1.28, 0.007, aa));
+  s = max(s, stroke(sdTri(sp, 1.2 * 0.8660254), 0.013, aa));
+  if (uSealHex > 0.5) s = max(s, stroke(sdTri(vec2(sp.x, -sp.y), 1.2 * 0.8660254), 0.013, aa));
+  return s;
+}
+
+// One rune: a stem with a few branches picked by a hash. u in roughly [-0.35, 0.35] x [-0.5, 0.5].
+float runeGlyph(vec2 u, float h, float aa) {
+  float d = sdSeg(u, vec2(0.0, -0.45), vec2(0.0, 0.45));
+  float h1 = fract(h * 7.13), h2 = fract(h * 13.7), h3 = fract(h * 29.3), h4 = fract(h * 51.1);
+  d = min(d, h1 < 0.5 ? sdSeg(u, vec2(0.0, 0.45), vec2(0.3, 0.12)) : sdSeg(u, vec2(0.0, 0.18), vec2(0.3, 0.45)));
+  if (h2 < 0.4) d = min(d, sdSeg(u, vec2(0.0, 0.0), vec2(-0.3, -0.32)));
+  else if (h2 < 0.7) d = min(d, sdSeg(u, vec2(-0.3, 0.25), vec2(0.3, -0.25)));
+  if (h3 < 0.35) d = min(d, sdSeg(u, vec2(0.3, -0.45), vec2(0.3, 0.45)));
+  if (h4 < 0.3) d = min(d, sdSeg(u, vec2(0.0, -0.1), vec2(0.3, -0.42)));
+  else if (h4 > 0.8) d = min(d, abs(length(u - vec2(-0.12, 0.08)) - 0.15));
+  return 1.0 - smoothstep(0.075 - aa, 0.075 + aa, d);
+}
+float runeRing(vec2 sp, float R, float H, float n, float aa, float seed) {
+  float r = length(sp);
+  if (abs(r - R) > H * 0.6) return 0.0;
+  float u = (atan(sp.y, sp.x) / TAU + 0.5) * n;
+  float id = floor(u);
+  vec2 lc = vec2((fract(u) - 0.5) * TAU * R / n, r - R) / H;
+  return runeGlyph(lc, hash12(vec2(id, seed)), aa / H) * step(hash12(vec2(id, seed + 7.0)), 0.9);
+}
+
+float satellite(vec2 p, float aa) {              // small spell circles in the corners
+  vec2 c = sign(p) * uSatPos;
+  vec2 l = p - c;
+  float r = length(l);
+  if (r > 0.62) return 0.0;
+  float dirn = sign(p.x * p.y);
+  l = rot(l, uBgT * 0.3 * dirn);
+  float s = stroke(r - 0.52, 0.009, aa);
+  s = max(s, 0.6 * stroke(r - 0.575, 0.005, aa));
+  if (uRunes > 0.5) s = max(s, 0.8 * runeRing(l, 0.445, 0.09, 14.0, aa, 5.0 + sign(p.x) + 2.0 * sign(p.y)));
+  s = max(s, 0.6 * stroke(r - 0.37, 0.006, aa));
+  s = max(s, 0.75 * stroke(starLines(l, 0.37, 1.5708), 0.008, aa));
+  return s;
+}
+
+float spellCircle(vec2 p, float aa) {
+  float S = uSpellScale;
+  vec2 q = p / S;
+  float saa = aa / S;
+  vec2 sp = rot(q, uSigRot);
+  float r = length(sp);
+  float s = stroke(r - 1.20, 0.010, saa);
+  s = max(s, 0.6 * stroke(r - 1.26, 0.005, saa));
+  if (uRunes > 0.5) s = max(s, 0.9 * runeRing(sp, 1.36, 0.15, 36.0, saa, 1.0));
+  s = max(s, stroke(r - 1.47, 0.011, saa));
+  s = max(s, 0.6 * stroke(r - 1.53, 0.006, saa));
+  for (int k = 0; k < 6; k++) {                  // hatched chords of a hexagram
+    float dl = dot(sp, dir2(1.5707963 + float(k) * 1.0471976)) - 1.24;
+    s = max(s, 0.55 * stroke(dl, 0.07, saa) * (0.55 + 0.45 * cos(dl * 140.0)) * step(1.53, r));
+  }
+  float a = atan(sp.y, sp.x);
+  float da = mod(a + PI / 24.0, TAU / 24.0) - PI / 24.0;
+  s = max(s, 0.5 * stroke(r * sin(da), 0.006, saa) * step(1.53, r) * step(r, 2.35));
+  s = max(s, 0.5 * step(abs(r - 1.50), 0.03) * step(fract(a * 48.0 / TAU), 0.25));
+  vec2 sp2 = rot(q, -uSigRot * 1.7);
+  float r2 = length(sp2);
+  float outer = smoothstep(0.15, 0.4, uLevel) + uIgnite;
+  s = max(s, 0.5 * stroke(r2 - 2.35, 0.008, saa));
+  if (outer > 0.01) {
+    if (uRunes > 0.5) s = max(s, min(outer, 1.0) * 0.75 * runeRing(sp2, 2.48, 0.13, 64.0, saa, 2.0));
+    s = max(s, min(outer, 1.0) * 0.5 * stroke(r2 - 2.60, 0.007, saa));
+  }
+  if (uPenta > 0.01) s = max(s, uPenta * 0.85 * stroke(starLines(sp2, 2.35, 1.5708), 0.012, saa));
+  if (uSatel > 0.01) s = max(s, uSatel * satellite(p, aa));
+  return s;
+}
+
+// Small eyes that open in the dark at high levels and watch the cursor.
+vec4 watchers(vec2 p, float aa) {
+  vec4 res = vec4(0.0);
+  for (int i = 0; i < uBEN; i++) {
+    vec4 e = uBE[i];
+    if (e.w < 0.01) continue;
+    vec2 l = (p - e.xy) / e.z;
+    if (abs(l.x) > 2.0 || abs(l.y) > 1.6) continue;
+    float laa = aa / e.z;
+    float base = sqrt(max(1.5625 - l.x * l.x, 0.0)) - 0.75;
+    float dIn = min(base * e.w * 0.95 - abs(l.y), 1.0 - abs(l.x));
+    float hal = exp(-max(-dIn, 0.0) * 3.0) * min(e.w * 2.0, 1.0) * 0.92;
+    if (res.a < hal) res = vec4(res.rgb * (res.a / max(hal, 1e-3)), hal);   // dark pocket around each eye
+    if (dIn > -laa) {
+      vec2 look = clamp((uCursor - e.xy) * 0.15, vec2(-0.34, -0.12), vec2(0.34, 0.12));
+      vec2 q = (l - look) / 0.44;
+      float rq = length(q);
+      vec3 c = mix(uScleraCol, uVeinCol, 0.45) * 0.85;
+      c = mix(c, uVeinCol, 0.5 * smoothstep(0.4, 1.0, abs(l.x)));
+      c = mix(c, uIrisCol * (1.0 + 0.35 * vnoise(q * 8.0)) * (1.0 - 0.45 * smoothstep(0.6, 1.0, rq)), fill(rq - 1.0, laa / 0.44));
+      c = mix(c, vec3(0.0), fill((length(q / vec2(0.17, 0.85)) - 1.0) * 0.17, laa / 0.44) * step(rq, 1.0));
+      c += vec3(1.0, 0.9, 0.9) * exp(-dot(q - vec2(-0.35, 0.35), q - vec2(-0.35, 0.35)) / 0.02);
+      c *= 0.5 + 0.5 * smoothstep(0.0, 0.18, dIn);
+      float cov = smoothstep(-laa, laa, dIn);
+      res = vec4(mix(res.rgb, c, cov), max(res.a, cov));
+    }
+  }
+  return res;
+}
+
+float softField(vec2 p) {                        // evaluated once per cell
+  float n = fbm(p * 1.25 + vec2(uBgT * 0.021, -uBgT * 0.016));
+  return smoothstep(0.6, 0.95, n);
+}
+
+vec3 background(vec2 p, float aa) {
+  float r = length(p);
+  vec2 dir = p / max(r, 1e-4);
+  float smoke = gSoft * uSmoke * 0.11;
+  float fog = exp(-r * 1.6) * 0.06 * (0.2 + uLevel);
+  float tend = 0.0;
+  if (uTendril > 0.01) {
+    vec3 t3 = vec3(dir * 4.2, log(max(r, 0.05)) * 1.1 - uBgT * 0.05);
+    float tn = vnoise3(t3) * 0.62 + vnoise3(t3 * 2.3 + 4.7) * 0.38;
+    tend = 1.0 - smoothstep(0.0, 0.03 + 0.012 * uLevel, abs(tn - 0.5));
+    float re = length(p * vec2(1.0 / uSpan, 1.8));
+    tend *= smoothstep(0.95, 1.4, re) * exp(-max(r - 1.2 * uSpan, 0.0) * mix(0.95, 0.6, uLevel)) * (0.7 + 0.4 * uPulse) * uTendril;
+  }
+  float sp = 0.0;
+  if (uSpells > 0.001 || uIgnite > 0.001) {
+    float s = spellCircle(p, aa);
+    float a01 = fract(0.25 - atan(p.y, p.x) / TAU);
+    float rev = uDraw >= 0.999 ? 1.0 : step(a01, uDraw);
+    float head = uDraw < 0.999 ? exp(-pow((a01 - uDraw) * 28.0, 2.0)) : 0.0;
+    sp = s * (uSpells + uIgnite * rev * 1.15 + head * 2.5);
+  }
+  vec3 col = uBgCol * ((smoke + fog + 0.45 * tend) * (1.0 - 0.85 * uDark) * uFlicker + 0.55 * sp);
+  col *= 1.0 - 0.55 * smoothstep(1.4, 3.6, length(p * vec2(0.6, 1.0)));
+  if (uDrip > 0.001) {                           // blood running down from the top edge
+    float cx = p.x * 8.0;
+    float id = floor(cx);
+    float h = hash12(vec2(id, 3.7));
+    if (h < 0.28) {
+      float ph = fract(uBgT / (35.0 + 30.0 * h) + h * 7.0);
+      float len9 = uDrip * (1.0 + 6.0 * hash12(vec2(id, 9.1))) * smoothstep(0.0, 0.8, ph);
+      vec2 dq = vec2(fract(cx) - 0.5 + 0.16 * (vnoise(vec2(p.y * 3.0, id)) - 0.5), (uTopY - p.y) * 8.0);
+      float w = mix(0.2, 0.08, clamp(dq.y / max(len9, 0.01), 0.0, 1.0));
+      float drip = (1.0 - smoothstep(w, w + 0.06, abs(dq.x))) * step(0.0, dq.y) * step(dq.y, len9);
+      float bulb = 1.0 - smoothstep(0.22, 0.3, length(vec2(dq.x, (dq.y - len9) * 0.8)));
+      col = mix(col, uVeinCol * 0.8, max(drip, bulb) * (1.0 - smoothstep(0.85, 1.0, ph)) * step(0.02, len9));
+    }
+  }
+  if (uBEN > 0) { vec4 w = watchers(p, aa); col = mix(col, w.rgb, w.a); }
+  if (uShock > 0.0) {
+    float sw = exp(-pow((r - uShock) / 0.08, 2.0)) * smoothstep(6.0, 0.8, uShock);
+    col += mix(uBgCol, vec3(1.0, 0.8, 0.75), 0.5) * sw * 0.9;
+  }
+  return col;
+}
+
+vec3 tearStreams(vec2 p, float aa, float lidY, vec3 col) {
+  float x = p.x, y = p.y;
+  for (int k = 0; k < 4; k++) {
+    float len = uTearL[k], hp = uTearH[k];
+    if (hp < 0.003) continue;
+    float x0 = uTearX[k];
+    float b0 = sqrt(max(1.5625 - x0 * x0, 0.0)) - 0.75;
+    float yl = mix(-b0 * 0.3, -b0 * (1.0 + 0.12 * uAsym * x0), lidY) + 0.012;
+    float along = yl - y;
+    if (along < -0.05 || along > hp + 0.12) continue;
+    float fk = float(k) * 7.3;
+    float path = x0 + 0.09 * (vnoise(vec2(along * 2.2, fk)) - 0.5) + 0.012 * sin(along * 9.0 + fk);
+    float dx = x - path;
+    float tl = clamp(along / max(len, 0.01), 0.0, 1.0);
+    float wT = (0.03 + 0.014 * vnoise(vec2(along * 7.0, fk + 3.0))) * (1.0 - 0.35 * tl) + 0.012 * exp(-along * 8.0);
+    float trail = (1.0 - smoothstep(wT - 0.014 - aa, wT + 0.008 + aa, abs(dx))) * smoothstep(-0.01, 0.01, along) * step(along, len);
+    float hs = uTearS[k];
+    vec2 hd = vec2(dx, (along - hp) / (1.0 + 1.5 * min(max(hp - len, 0.0), 1.0)));   // stretched while it falls
+    float head = 1.0 - smoothstep(hs - 0.014 - aa, hs + 0.008 + aa, length(hd));
+    float neck = fill(abs(dx) - max(hs * 0.5, wT), aa) * step(len, along) * step(along, hp) * step(hp - len, 0.07);
+    float m = max(max(trail, head), neck) * uTearsA;
+    if (m > 0.002) {
+      float round_ = sqrt(max(1.0 - pow(abs(dx) / max(wT, 1e-3), 2.0), 0.0));   // rounded, like a bead of liquid
+      vec3 blood = uVeinCol * mix(0.62, 1.05, 1.0 - tl) * (0.7 + 0.3 * max(round_, head));
+      vec2 hg = hd - vec2(-0.35, 0.35) * hs;
+      float gloss = exp(-pow((dx + wT * 0.4) / (wT * 0.3 + 0.004), 2.0)) * trail + exp(-dot(hg, hg) / (hs * hs * 0.08)) * head;
+      blood += mix(uVeinCol, vec3(1.0, 0.85, 0.82), 0.6) * gloss * 0.75;
+      col = mix(col, blood, m);
+    }
+  }
+  return col;
+}
+
+vec3 eyeLayer(vec2 p, float aa, vec3 bg, vec2 iris, float open, int mN, int mO, float rA, float pu, bool prim) {
+  vec2 lids = uLids * open;
+  float x = p.x, y = p.y;
+  float base = sqrt(max(1.5625 - x * x, 0.0)) - 0.75;      // almond (vesica) eye: half-height 0.5, corners at x = +-1
+  float tb = base * (1.0 - 0.16 * uAsym * x);
+  float bb = base * (1.0 + 0.12 * uAsym * x);
+  float closeY = -max(base, 0.0) * 0.3;
+  float yTop = mix(closeY, tb, lids.x);
+  float yBot = mix(closeY, -bb, lids.y);
+  float dIn = min(min(yTop - y, y - yBot), 1.0 - abs(x));
+  vec3 col = bg;
+  if (dIn < 2.0 * aa) {
+    float od = max(-dIn, 0.0);
+    col *= smoothstep(0.012, 0.32, od);                       // dark socket around the eye
+    // Skin, lit only by the red glow of the iris: creases and pores.
+    float zone = exp(-od * 2.4) * (1.0 - smoothstep(1.05, 1.65, abs(x)));
+    if (zone > 0.02) {
+      float crease = vnoise(vec2(x * 2.2 + 3.0, y * 13.0 + 4.0 * vnoise(p * 1.7)));
+      float pores = vnoise(p * 26.0);
+      float skin = 0.045 + 0.08 * smoothstep(0.55, 0.95, crease) + 0.03 * pores;
+      col += mix(uBgCol, uVeinCol, 0.4) * skin * zone * (1.0 + 0.9 * uAnger) * (1.0 - 0.6 * uDark);
+    }
+    // Cursed veins crawl out of the eye as the wrath rises.
+    float reach = 0.12 + 0.85 * uLevel * min(uVeins, 2.0) / 1.2 + 0.5 * uCharge;
+    if (od > 0.0 && od < reach) {
+      vec2 dv = p * vec2(0.8, 1.25);
+      float rr = length(dv);
+      vec2 dn = dv / max(rr, 1e-4);
+      float n1 = fbm3(dn * 3.1 + vec2(rr * 1.6, -rr) + 41.0);
+      float n2 = fbm3(dn * 6.3 + vec2(-rr * 2.4, rr * 1.3) + 17.0);
+      float fade = 1.0 - smoothstep(reach * 0.55, reach, od);
+      float w1 = 0.034 * fade, w2 = 0.02 * fade * smoothstep(0.3, 0.8, uLevel + uCharge);
+      float vein = max(1.0 - smoothstep(w1 * 0.4, w1 + 1e-4, abs(n1 - 0.5)), 0.8 * (1.0 - smoothstep(w2 * 0.4, w2 + 1e-4, abs(n2 - 0.5))));
+      col = mix(col, uVeinCol * (0.62 + 0.45 * uPulse), vein * fade * 0.92);
+    }
+    float ax = abs(x);
+    if (ax < 1.15) {
+      float bm = max(base, 0.0);
+      float crease = stroke(y - (bm * 1.2 + 0.13 * lids.x + 0.02), 0.012, aa) * smoothstep(1.05, 0.25, ax);
+      float under = stroke(y + (bm * 1.12 + 0.08), 0.010, aa) * smoothstep(0.95, 0.2, ax);
+      col += mix(uBgCol, vec3(1.0, 0.7, 0.7), 0.3) * (crease * 0.42 + under * 0.22) * (1.0 - 0.7 * uDark);
+    }
+    if (uTearsA > 0.003) col = tearStreams(p, aa, lids.y, col);   // blood running down from the lower lid
+  }
+  if (dIn > -2.0 * aa) {
+    vec3 e = scleraColor(p, dIn, iris);
+    e = mix(e, mix(uVeinCol, uScleraCol, 0.4), 0.7 * uAsym * fill(length((p - vec2(-0.92, -0.01)) / vec2(1.0, 1.4)) - 0.07, aa));
+    vec2 d = p - iris;
+    float off = length(iris);
+    if (off > 1e-4) {                                         // foreshorten the iris as it turns away
+      vec2 n = iris / off;
+      float cosf = sqrt(max(1.0 - off * off * 1.4, 0.55));
+      d += n * dot(d, n) * (1.0 / cosf - 1.0);
+    }
+    vec2 q = d / IRIS_R;
+    float rq = length(q), aq = aa / IRIS_R;
+    if (rq < 1.15) {
+      e *= 1.0 - 0.55 * stroke(rq - 1.03, 0.05, aq);
+      e = mix(e, irisColor(q, aq, mN, mO, rA, pu), fill(rq - 1.0, aq));
+    }
+    if (uTearsA > 0.003) {                                    // blood welling up along the lower lid
+      float pl = 0.012 + 0.055 * uTears;
+      float above = y - yBot;
+      float edge = smoothstep(0.98, 0.45, abs(x));
+      e = mix(e, uVeinCol * 0.58, (1.0 - smoothstep(pl - aa, pl + aa, above)) * edge * uTearsA);
+      e += mix(uVeinCol, vec3(1.0, 0.85, 0.82), 0.5) * stroke(above - pl, 0.006, aa) * edge * uTearsA * 0.6;
+    }
+    e *= mix(0.45, 1.0, smoothstep(0.0, 0.2, yTop - y));      // upper-lid shadow
+    e *= mix(0.65, 1.0, smoothstep(0.0, 0.08, y - yBot));
+    col = mix(col, e, smoothstep(-aa, aa, dIn));
+  }
+  if (prim && uSeal > 0.002) col += mix(uBgCol, vec3(1.0, 0.8, 0.75), 0.4) * sealShape(p, aa) * uSeal * 0.9;
+  return col;
+}
+
+vec3 scene(vec2 p, float aa) {
+  if (abs(uTwist) > 0.001) {                     // the world swirls (dimension rift)
+    float r = length(p);
+    p = rot(p, uTwist * pow(r, 0.75) * 0.6);
+  }
+  vec3 bg = background(p, aa);
+  // Pick the one eye this pixel belongs to, then draw it with that eye's parameters (single call site).
+  vec2 c = uEyeC, iris = uIrisA;
+  float s = uEyeS, tilt = 0.0, open = 1.0, rA = uRotA, pu = uPupA;
+  int mN = uModeA, mO = uPrevA;
+  bool flip = false, prim = true;
+  if (uEyes == 2) {
+    if (p.x < 0.0) { c = vec2(-uEyeC.x, uEyeC.y); flip = true; iris = uIrisB; mN = uModeB; mO = uPrevB; rA = uRotB; pu = uPupB; }
+  } else if (uEyes > 2) {
+    float best = 1e9; int k0 = 0;
+    for (int k = 0; k < 10; k++) {
+      if (k >= uEyes) break;
+      vec4 e = uEyeP[k];
+      vec2 d = rot(p - e.xy, -e.w) / e.z;
+      float m = (length(d * vec2(1.0, 2.0)) - 1.0) * e.z;
+      if (m < best) { best = m; k0 = k; }
+    }
+    vec4 e = uEyeP[k0];
+    c = e.xy; s = e.z; tilt = e.w;
+    if (k0 > 0) {
+      vec4 q = uEyeQ[k0];
+      int off = int(q.w + 0.5);
+      iris = q.xy; open = q.z; prim = false;
+      mN = (uModeA + off) % 18; mO = (uPrevA + off) % 18;
+      rA = uRotA * (k0 % 2 == 1 ? -1.0 : 1.0) + float(k0) * 1.7;
+      pu = uPupA * (0.9 + 0.05 * float(k0 % 3));
+    }
+    if (uTearsA > 0.003) {                     // the other eyes' blood keeps running, behind this one
+      for (int k = 0; k < 10; k++) {
+        if (k >= uEyes) break;
+        if (k == k0) continue;
+        vec4 ek = uEyeP[k];
+        vec2 lq = rot(p - ek.xy, -ek.w) / ek.z;
+        if (lq.y > 0.0 || lq.y < -2.2 || abs(lq.x) > 0.95) continue;
+        bg = tearStreams(lq, aa / ek.z, uLids.y * (k > 0 ? uEyeQ[k].z : 1.0), bg);
+      }
+    }
+  }
+  vec2 lp = rot(p - c, -tilt) / s;
+  if (flip) lp.x = -lp.x;
+  return eyeLayer(lp, aa / s, bg, iris, open, mN, mO, rA, pu, prim);
+}
+
+// ── The Hollow: the other dimension, inside the eye ─────────────────────────
+// An endless tunnel built from rings of iris; eyes open in its walls; something watches from the far end.
+// An eye in the wall: lids, white and rim. The iris itself (the user's pattern) is painted by tunnel(),
+// so the pattern shader is called from one place only.  .xyz = colour, .w = alpha; iq/im = iris coords and coverage.
+vec4 wallEye(vec2 l, float h, float open, float aa, float wir, out vec2 iq, out float im) {
+  im = 0.0; iq = vec2(0.0);
+  float ex = l.x / 0.42;
+  float base = sqrt(max(1.5625 - ex * ex, 0.0)) - 0.75;
+  float half_ = base * 0.46 * open;
+  float d = abs(l.y) - half_;
+  if (d > 0.05 || abs(ex) > 1.0) return vec4(0.0);
+  vec2 ic = vec2(0.09 * sin(uTime * 0.6 + h * 31.0), 0.0);
+  float ri = length(l - ic);
+  vec3 c = uScleraCol * (0.55 + 0.45 * smoothstep(0.0, 0.12, -d));
+  iq = (l - ic) / wir;
+  im = fill(ri - wir, aa) * fill(d + 0.01, aa);
+  c = mix(c, uVeinCol * 0.9, stroke(d + 0.004, 0.012, aa));                                       // raw red rim
+  return vec4(c, fill(d, aa));
+}
+
+vec3 tunnel(vec2 p, float aa) {
+  vec2 c = p - uDimVP;
+  float r = max(length(c), 1e-3);
+  float a = atan(c.y, c.x);
+  float z = 0.6 / r;                                          // depth
+  float v = z + uDimT;
+  float tw = a + 0.28 * z + uTime * 0.025 + uTwist * 0.4;
+  float fog = exp(-0.12 * z);
+  float fv = fract(v), seg = floor(v);
+  // Which eye, if any, covers this pixel: the one at the far end, or one opening in the wall.
+  vec2 iq = vec2(0.0); float im = 0.0, iaa = 0.0, owner = 0.0;      // owner: 1 the far iris, 2 a wall eye
+  float FR = 0.13 * (1.0 + 0.7 * uDimUlt); const float WIR = 0.2;   // far iris radius (grows in the ultimate); wall-eye iris radius
+  float fm = fill(r - FR, aa);                                  // the iris at the far end: just the circle, never closing
+  if (fm > 0.0) { iq = c / FR; im = fm; iaa = aa / FR; owner = 1.0; }
+  vec4 we = vec4(0.0);
+  vec2 g = vec2(tw / TAU * 16.0, v * 1.5);
+  vec2 id = floor(g), l = fract(g) - 0.5;
+  float h = hash12(mod(id, vec2(16.0, 1500.0)) + 7.3);       // 16 cells per turn: an eye keeps its cell across atan's seam
+  float dens = uDimDen * (0.25 + 0.5 * uLevel) + 0.7 * uWallEyes;
+  if (fm < 0.99 && h < dens && z < 14.0) {
+    float open = 0.88 + 0.12 * sin(uTime * (0.25 + 0.3 * h) + h * 50.0);   // open, breathing, never blinking
+    if (open > 0.02) {
+      float waa = clamp(aa * z * z * 2.0, 0.01, 0.3);
+      vec2 wq; float wm;
+      we = wallEye(l, h, open, waa, WIR, wq, wm);
+      if (owner == 0.0 && wm > 0.0) { iq = wq; im = wm; iaa = waa / WIR; owner = 2.0; }
+    }
+  }
+  // One call paints either an eye's iris or the tunnel wall (a ring of iris per step of depth).
+  bool eyeIris = im > 0.0;
+  vec2 q = eyeIris ? iq : vec2(cos(tw), sin(tw)) * (fv * 1.08);
+  float aq = eyeIris ? iaa : clamp(aa * z * z * 1.8, 0.004, 0.5);
+  vec3 pat = irisColor(q, aq, uModeA, uPrevA, eyeIris ? uRotA : uRotA + seg * (TAU * 0.271), uPupA);   // periodic over 1000 rings
+  vec3 col = vec3(0.0);
+  if (!eyeIris) {
+    col = pat * (0.25 + 0.75 * fog);
+    // Veins streaming past.
+    float ang = tw * 18.0 / TAU;
+    float fid = mod(floor(ang), 18.0), vm = mod(v, 1000.0);   // no seam on the left, and no drift over days
+    float fx = abs(fract(ang + 0.25 * (vnoise(vec2(vm * 0.8, fid)) - 0.5)) - 0.5);
+    float fil = (1.0 - smoothstep(0.015, 0.07, fx)) * smoothstep(0.45, 0.7, vnoise(vec2(fid * 3.1, vm * 1.3)));
+    col = mix(col, uVeinCol * (0.7 + 0.6 * uPulse), fil * fog * 0.85);
+  }
+  if (we.a > 0.0) col = mix(col, mix(we.rgb, pat, owner == 2.0 ? im : 0.0) * (0.3 + 0.7 * fog), we.a);
+  col *= 1.0 - 0.7 * uDark;
+  if (uDimUlt > 0.001 && !eyeIris) {             // the ultimate, from inside: every ring of the tunnel catches light
+    float ew = clamp(aa * z * z * 1.5, 0.01, 0.2);
+    float edge = 1.0 - smoothstep(0.0, ew + 0.03, min(fv, 1.0 - fv));
+    col += uGlowCol * edge * (0.55 + 0.45 * sin(seg * 1.3 - uTime * 7.0)) * uDimUlt * (0.35 + 0.65 * fog) * 1.7;
+  }
+  // The iris at the far end, in a hollow of dark so it stands out, with a thin glowing rim.
+  col *= mix(1.0, 0.12, exp(-pow(r / (FR * 1.7), 2.0)));
+  col = mix(col, pat * 1.15, owner == 1.0 ? im : 0.0);
+  col += uGlowCol * (stroke(r - FR, 0.006, aa) * 0.8 + 0.22 * exp(-r * 5.0));
+  if (uDimUlt > 0.001) {                         // and a seal turns around it
+    float R2 = FR * 2.1;
+    float seal = max(stroke(r - R2, 0.007, aa), stroke(starLines(c, R2, 1.5708 + uTime * 0.4), 0.006, aa));
+    col += uGlowCol * seal * uDimUlt * 1.2 * (1.0 - fm);
+  }
+  return col;
+}
+
+float gFront;                                     // this cell still shows the far side of its card
+
+vec3 world(vec2 p, float aa) {
+  vec2 q = uZoom.xy + (p - uZoom.xy) / uZoom.z;
+  float qa = aa / uZoom.z, front = gFront;
+  if (uDim > 0.5) {                              // the other world; through its exit, ours, as that eye sees it
+    usePal(1.0);
+    float r = length(p - uDimVP);
+    if (r > uExitR) return tunnel(p, aa) * uTunFade + uGlowCol * exp(-(r - uExitR) * 16.0) * step(0.001, uExitR) * 0.9;
+    front = 1.0;
+  }
+  if (front > 0.5) q.y = 2.0 * uEyeC.y - q.y;    // upside down, the way a lens throws the world onto a retina
+  usePal(0.0);
+  vec3 c = scene(q, qa);
+  if (front > 0.5) {                             // and in negative: light turns to ink, the dark burns pale
+    vec3 n = clamp(1.0 - c * 1.25, 0.0, 1.0);
+    vec3 tint = mix(vec3(1.0), uQGlow / max(max(uQGlow.r, max(uQGlow.g, uQGlow.b)), 1e-3), 0.3);
+    c = n * n * tint * (0.55 + 0.45 * (0.5 * gSoft + 0.5 * exp(-dot(p, p) * 0.08)));
+  }
+  return c;
+}
+
+float lumOf(vec3 c) { return max(c.r, max(c.g, c.b)) * 0.72 + dot(c, vec3(0.3333)) * 0.28; }
+
+vec3 finalize(vec3 c, vec2 p) {
+  if (uNeg > 0.001) {                            // negative world: light becomes void, a blood-red sky behind
+    float L = lumOf(c);
+    float sky = 0.16 + 0.42 * gSoft + 0.2 * exp(-dot(p, p) * 0.35);
+    c = mix(c, uBgCol * pow(1.0 - clamp(L * 1.5, 0.0, 1.0), 2.0) * sky, uNeg);
+  }
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  c = mix(vec3(l), c, uSat);
+  return pow(max(c, 0.0), vec3(uGamma)) * uBright;
+}
+
+const float BAYER[8] = float[8](0.0, 4.0, 6.0, 2.0, 1.0, 5.0, 7.0, 3.0);
+
+float lineCode(vec2 n) {                          // a stroke lying along direction n, in the current style
+  float ea = mod(degrees(atan(n.y, n.x + 1e-5)), 180.0);
+  if (uStyle <= 4) return uDirOK > 0.5 ? uDirBase + ((ea < 22.5 || ea >= 157.5) ? 0.0 : (ea < 67.5 ? 1.0 : (ea < 112.5 ? 2.0 : 3.0))) : uRampN - 1.0;
+  if (uStyle == 7) return mod(floor((ea + 11.25) / 22.5), 8.0) * 32.0 + 22.0;
+  return 255.0;
+}
+float randCode(float h, float lo) {               // a visible letter picked by h, from the lo..1 part of the ramp
+  if (uStyle <= 4) { float a = max(2.0, floor(lo * uRampN)); return min(uRampN - 1.0, a + floor(h * max(uRampN - a, 1.0))); }
+  if (uStyle == 6) return 1.0 + floor(h * 254.0);
+  if (uStyle == 7) return floor(h * 8.0) * 32.0 + 8.0 + floor(fract(h * 37.0) * 14.0);
+  return 80.0 + floor(h * 170.0);
+}
+
+void main() {
+  vec2 cell = floor(gl_FragCoord.xy);
+  float rowTop = uGrid.y - 1.0 - cell.y;
+  vec2 cid = vec2(cell.x, rowTop);               // column, and row from the top: the numbering pass B uses too
+  float tq = floor(uTime * 16.0);
+  float fs = flipS(cid, uOff + (cid + 0.5) * uCell);
+  float card = clamp(floor(fs + 0.5), 0.0, FLIP_N);   // which card faces us: 0 the far side, then letters, FLIP_N home
+  gFront = card < FLIP_N - 0.5 ? 1.0 : 0.0;     // the riffle is printed on the far side's cards; only the last lands home
+  float shift = 0.0;
+  if (uGlitch > 0.002) {                         // scanline / block displacement
+    if (hash12(vec2(rowTop, tq)) < uGlitch * 0.12) shift += (hash12(vec2(rowTop + 0.37, tq + 7.0)) - 0.5) * uGlitch * 24.0;
+    float band = floor(rowTop / 6.0);
+    if (hash12(vec2(band, tq + 19.0)) < uGlitch * 0.06) shift += (hash12(vec2(band, tq + 3.0)) - 0.5) * uGlitch * 60.0;
+  }
+  vec2 px = vec2(uOff.x + (cell.x + 0.5 + shift) * uCell.x, uOff.y + (rowTop + 0.5) * uCell.y);
+  vec2 p0 = vec2(px.x - 0.5 * uRes.x, 0.5 * uRes.y - px.y) / uUnit + uShake;
+  float aa = 0.35 * uCell.y / uUnit;
+  vec2 cu = uCell / uUnit;
+  // A click's strike opens on impact frames: two flat tones, with focus lines converging on the eye.
+  // Then a blast runs through the type itself: it shoves the letters outward, throws streaks of
+  // text out of the eye like debris, each at its own speed, and knocks the letters behind it loose
+  // for a moment.
+  float sFront = 0.0, sKnock = 0.0, sLine = 0.0;
+  vec2 sN = vec2(1.0, 0.0);
+  if (uStrike.x >= 0.0 && uDim < 0.5) {
+    float k = uStrike.x, m = min(k, 0.11) + 1.8 * max(k - 0.11, 0.0);   // after the impact frames, the debris moves fast
+    vec2 d = p0 - uEyeC;
+    float r = length(d);
+    sN = d / max(r, 1e-4);
+    float R = 0.3 + 3.4 * (1.0 - exp(-m * 1.6));              // fast, then dragging
+    float w = 0.1 + 0.14 * m;
+    float e = (r - R) / w;
+    float fade = exp(-m * 1.25) * uStrike.y * smoothstep(0.07, 0.12, k);  // it breaks loose as the impact frames end
+    p0 -= sN * (-e * exp(0.5 - 0.5 * e * e)) * 0.05 * fade;   // pushed ahead of the front, pulled in behind it
+    float ang = atan(sN.y, sN.x + 1e-5) + PI;
+    float sj = floor(ang / TAU * 120.0);
+    float h1 = hash12(vec2(sj, uStrike.z)), h2 = hash12(vec2(sj, uStrike.z + 5.3));
+    float sa = (sj + 0.5 + 0.5 * (h2 - 0.5)) / 120.0 * TAU;
+    float along = (R * (0.74 + 0.5 * h1) - r) / ((0.08 + 0.6 * m) * (0.4 + 0.9 * h2));    // 0 at a streak's head, 1 at its tail
+    sFront = step(fract(h1 * 7.31 + h2), 0.7) * step(0.0, along) * step(along, 1.0) * step(r * abs(sin(ang - sa)), (0.55 + 0.5 * step(0.8, h2)) * cu.x)
+           * (1.0 - 0.65 * along) * fade;
+    sKnock = smoothstep(0.5, -1.5, e) * smoothstep(-14.0, -3.0, e) * fade;
+    if (uStrike.w > 0.5) {
+      float li = floor(ang / TAU * 72.0);
+      float la = (li + 0.5 + 0.7 * (hash12(vec2(li, uStrike.z + 7.7)) - 0.5)) / 72.0 * TAU;
+      float rin = 0.55 + 1.1 * hash12(vec2(li, uStrike.z + 1.3));
+      float th = cu.x * (0.3 + 0.4 * r) * smoothstep(rin, rin + 0.7, r);   // inked strokes: pointed inside, broad outside
+      sLine = step(hash12(vec2(li, uStrike.z + 3.1)), 0.6) * step(r * abs(sin(ang - la)), th);
+    }
+  }
+  gSoft = softField(p0);
+  float rows = float(uSamples / 2);
+  vec3 acc = vec3(0.0);
+  float ls[8];
+  float lmax = 0.0;
+  for (int i = 0; i < uSamples; i++) {
+    vec2 o = vec2((float(i % 2) - 0.5) * 0.5, 0.5 - (float(i / 2) + 0.5) / rows) * cu;
+    vec3 c = finalize(world(p0 + o, aa), p0);
+    acc += c;
+    ls[i] = lumOf(c);
+    lmax = max(lmax, ls[i]);
+  }
+  vec3 col = acc / float(uSamples);
+  col *= 1.0 + uFlash * 1.1;
+  col += uGlowCol * uFlash * 0.22 * exp(-dot(p0, p0) * 0.5);
+  if (uStrike.w > 0.5) {                         // impact frame: two flat tones, nothing between
+    float hi = step(0.2, lumOf(col));
+    if (uStrike.w < 1.5) col = mix(uPIris * 0.95, vec3(0.0), max(hi, sLine));       // the eye goes black on a field of red
+    else col = max(mix(uPGlow, vec3(1.0), 0.6) * hi * 1.1, uPGlow * sLine);         // the eye burns white on black
+  }
+  if (sFront > 0.01) col = mix(col, mix(uPIris, vec3(1.0), 0.5 * sFront), min(sFront * 1.3, 1.0));   // white-hot heads, red tails
+  float L = clamp(lumOf(col), 0.0, 1.0);
+
+  float ph = hash12(cell * 0.73 + 5.1);
+  float dither = (hash12(cell + floor(uTime * (0.4 + 1.2 * ph) + ph * 13.0)) - 0.5) * 0.04;
+  float code = 0.0;
+  if (uStyle <= 4) {                             // font-atlas styles
+    float g = floor(clamp(pow(L, 0.9) + dither, 0.0, 0.999) * uRampN);
+    if (uStyle == 3) g = L < 0.06 ? 0.0 : (L < 0.16 ? 1.0 : 2.0 + step(0.5, hash12(cell + floor(uTime * 0.7 + ph * 9.0))));
+    if (L < 0.07) g = 0.0;
+    if (uEdges > 0.5 && uSamples == 4) {         // edges get directional glyphs
+      float ex = 0.5 * ((ls[1] + ls[3]) - (ls[0] + ls[2]));
+      float ey = 0.5 * ((ls[0] + ls[1]) - (ls[2] + ls[3]));
+      if (length(vec2(ex, ey)) > 0.16 + 0.14 * L && lmax > 0.16 && L > 0.07) {
+        float ang = atan(ey / (0.5 * uCell.y), ex / (0.5 * uCell.x));
+        float ea = mod(degrees(ang) + 90.0, 180.0);
+        g = uDirBase + ((ea < 22.5 || ea >= 157.5) ? 0.0 : (ea < 67.5 ? 1.0 : (ea < 112.5 ? 2.0 : 3.0)));
+      }
+    }
+    if (uGlitch > 0.002 && hash12(cell + vec2(tq * 0.37, tq)) < uGlitch * 0.05) g = floor(hash12(cell.yx + tq) * uRampN);
+    code = g;
+  } else if (uStyle == 6) {                      // braille: one bit per sub-sample, ordered dither
+    for (int i = 0; i < 8; i++) if (ls[i] > (BAYER[i] + 0.5) / 8.0 * 0.85 + 0.06) code += exp2(float(i));
+  } else if (uStyle == 7) {                      // slashes: line angle follows the local edge
+    float ex = 0.5 * ((ls[1] + ls[3]) - (ls[0] + ls[2]));
+    float ey = 0.5 * ((ls[0] + ls[1]) - (ls[2] + ls[3]));
+    float bin = 2.0;
+    if (length(vec2(ex, ey)) > 0.05) {
+      float ea = mod(degrees(atan(ey / uCell.y, ex / uCell.x)) + 90.0, 180.0);
+      bin = mod(floor((ea + 11.25) / 22.5), 8.0);
+    }
+    code = bin * 32.0 + floor(clamp(L + dither * 0.5, 0.0, 0.999) * 32.0);
+  } else {                                       // dots and pixels: just the level
+    code = floor(clamp(L + dither * 0.5, 0.0, 1.0) * 255.0);
+  }
+  // Written over whatever the cell would show: the riffle of a turning card, the strike's marks.
+  bool riffle = card > 0.5 && card < FLIP_N - 0.5;
+  if (riffle) code = randCode(hash12(cid * 0.71 + vec2(card * 13.1, 2.9)), 0.45);
+  else if ((uStrike.w > 1.5 && sLine > 0.5) || sFront > 0.05) code = lineCode(sN);
+  bool knocked = !riffle && sFront <= 0.05 && sKnock > 0.01 && hash12(cid + vec2(tq * 0.37, tq + 11.0)) < sKnock * 0.32;
+  if (knocked) code = randCode(hash12(cid.yx + tq + 5.0), 0.0);
+  float mx = max(col.r, max(col.g, col.b));
+  vec3 hue = mx > 0.004 ? col / mx : uPGlow / max(max(uPGlow.r, max(uPGlow.g, uPGlow.b)), 1e-3);
+  float shadeK = mix(uShadeMin, 1.0, smoothstep(0.0, 0.85, L));
+  vec3 outc = hue * (riffle ? max(shadeK, 0.6) : knocked ? max(shadeK, 0.5 * sKnock + 0.2) : shadeK);
+  fragOut = vec4(outc, (code + 0.25) / 255.0);
+}`;
+
+const FS_B = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uCells, uCellsL, uAtlas;
+uniform vec2 uGrid, uCell, uRes, uOff;
+uniform float uAtlasCols, uBloom, uRaw, uTime, uGlitch, uScan, uGap;
+uniform int uStyle;
+out vec4 fragOut;
+
+float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+${FLIP_GLSL}
+
+vec3 shade(vec2 fc) {
+  vec2 cf = fc / uCell;
+  vec2 cell = floor(cf);
+  if (cell.x < 0.0 || cell.y < 0.0 || cell.x >= uGrid.x || cell.y >= uGrid.y) return vec3(0.0);
+  vec4 c = texelFetch(uCells, ivec2(int(cell.x), int(uGrid.y - 1.0 - cell.y)), 0);
+  int code = int(c.a * 255.0 + 0.5);
+  ivec2 cs = ivec2(uCell);
+  vec2 csz = uCell;
+  vec2 lp = fc - cell * uCell;                   // position inside the cell, pixels
+  float fs = flipS(cell, uOff + (cell + 0.5) * uCell), sq = 1.0, edge = 0.0;
+  if (fs > 0.0 && fs < FLIP_N) {                 // a card mid-turn: it narrows to its edge, and darkens as it tilts
+    sq = abs(cos(3.14159265 * fract(fs)));
+    edge = (1.0 - smoothstep(0.0, 0.3, sq)) * step(abs(lp.y - 0.5 * csz.y), 0.75);
+    lp.y = 0.5 * csz.y + (lp.y - 0.5 * csz.y) / max(sq, 0.02);
+  }
+  float m = 0.0;
+  if (uStyle <= 4) {
+    int cols = int(uAtlasCols);
+    ivec2 l = clamp(ivec2(floor(lp)), ivec2(0), cs - 1);
+    m = texelFetch(uAtlas, ivec2((code % cols) * cs.x + l.x, (code / cols) * cs.y + l.y), 0).r;
+  } else if (uStyle == 5) {                      // halftone dot
+    float R = 0.5 * min(csz.x, csz.y);
+    m = clamp(sqrt(float(code) / 255.0) * R * 1.06 - length(lp - 0.5 * csz) + 0.5, 0.0, 1.0);
+  } else if (uStyle == 6) {                      // braille 2 x 4
+    vec2 sub = vec2(csz.x * 0.5, csz.y * 0.25);
+    ivec2 ij = clamp(ivec2(lp / sub), ivec2(0), ivec2(1, 3));
+    float bit = float((code >> (ij.y * 2 + ij.x)) & 1);
+    m = bit * clamp(min(sub.x, sub.y) * 0.36 - length(lp - (vec2(ij) + 0.5) * sub) + 0.5, 0.0, 1.0);
+  } else if (uStyle == 7) {                      // slash / hatching
+    float ang = float(code / 32) * 0.39269908;
+    float L = float(code % 32) / 31.0;
+    vec2 dir = vec2(cos(ang), -sin(ang));
+    vec2 d = lp - 0.5 * csz;
+    float w = mix(0.3, 0.2 * min(csz.x, csz.y), L);
+    m = L < 0.07 ? 0.0 : clamp(w - abs(dot(d, vec2(-dir.y, dir.x))) + 0.5, 0.0, 1.0);
+    if (L > 0.72) m = max(m, clamp(w * 0.7 - abs(dot(d, dir)) + 0.5, 0.0, 1.0));
+  } else {                                       // pixels
+    m = (lp.x > uGap && lp.y > uGap) ? 1.0 : 0.0;
+  }
+  if (uRaw > 0.5) m = 0.7;
+  m *= step(0.0, lp.y) * step(lp.y, csz.y - 0.001);
+  return c.rgb * max(m * (0.3 + 0.7 * sq), edge * 0.6);
+}
+
+void main() {
+  vec2 fc = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) - uOff;
+  vec3 col = shade(fc);
+  if (uGlitch > 0.01) {                          // occasional chromatic tearing on a few rows
+    float row = floor(fc.y / uCell.y);
+    float tq = floor(uTime * 16.0);
+    if (hash12(vec2(floor(row / 3.0), tq + 5.0)) < uGlitch * 0.10) {
+      float k = (hash12(vec2(row, tq + 1.0)) - 0.5) * uCell.x * (1.0 + 4.0 * uGlitch);
+      col = vec3(shade(fc + vec2(k, 0.0)).r, col.g, shade(fc - vec2(k, 0.0)).b);
+    }
+  }
+  vec2 uv = vec2(fc.x / (uGrid.x * uCell.x), 1.0 - fc.y / (uGrid.y * uCell.y));
+  vec3 bl = texture(uCellsL, uv).rgb;
+  col += bl * bl * uBloom * 0.22;
+  if (uScan > 0.001) col *= 1.0 - uScan * 0.45 * step(1.0, mod(gl_FragCoord.y, 3.0));
+  fragOut = vec4(col, 1.0);
+}`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  WebGL setup
+// ─────────────────────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const hudEl = document.getElementById('hud');
+const errEl = document.getElementById('err');
+const panelEl = document.getElementById('panel');
+const gearEl = document.getElementById('gear');
+let gl, progA, progB, uA, uB, vao, cellTex, fbo, atlasTex, linSampler, ready = false;
+let W = 1, H = 1, dpr = 1, U = 1;
+const grid = { cols: 1, rows: 1, cw: 8, ch: 14, ox: 0, oy: 0, rampN: 1, dirBase: 1, atlasCols: 16, shade: 0.3, edges: 0, samples: 4, gap: 0 };
+const geo = { eyeC: [0, 0], eyeS: 1, spell: 1, span: 1, asym: 0 };
+const beArr = new Float32Array(64);
+const tearArr = { x: new Float32Array(4), l: new Float32Array(4), h: new Float32Array(4), s: new Float32Array(4) };
+
+function fail(msg) { errEl.textContent = msg; errEl.style.display = 'flex'; }
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name.replace('[0]', '')] = gl.getUniformLocation(p, name); }
+  return [p, u];
+}
+
+function initGL() {
+  gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'low-power',
+  });
+  ready = false;
+  if (!gl) { fail('WebGL2 is not available on this system.'); return false; }
+  try {
+    [progA, uA] = program(VS, FS_A);
+    [progB, uB] = program(VS, FS_B);
+  } catch (e) { console.error(e); fail('Shader error:\n' + e.message); return false; }
+  vao = gl.createVertexArray();
+  cellTex = gl.createTexture();
+  fbo = gl.createFramebuffer();
+  atlasTex = gl.createTexture();
+  linSampler = gl.createSampler();
+  gl.samplerParameteri(linSampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.samplerParameteri(linSampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.samplerParameteri(linSampler, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.samplerParameteri(linSampler, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  ready = true;
+  return true;
+}
+
+function texParams(nearest) {
+  const f = nearest ? gl.NEAREST : gl.LINEAR;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+// Character sets for the font styles. A ramp of evenly spaced ink coverage is measured from each.
+const CHARSETS = {
+  ascii:   { chars: " .`'-:;~=+*<>ixoIXHM#", n: 16, edges: true, shade: 0.3 },
+  dense:   { chars: " .'`^\",:;Il!i><~+_-?][}{1)(|tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$", n: 26, edges: true, shade: 0.3 },
+  shinobi: { chars: " .:ｰｨｯｼﾂﾐﾆｦｱｲｳｴｵｶｷｸｹｺｻｽｾｿﾀﾁﾃﾄﾅﾇﾈﾉﾊﾋﾌﾍﾎﾏﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789", n: 16, edges: false, shade: 0.2 },
+  binary:  { fixed: [' ', '.', '0', '1'], edges: false, shade: 0.14 },
+  blocks:  { blocks: true, edges: false, shade: 0.3 },
+};
+const FONT_STACK = 'Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "MS Gothic", "Courier New", monospace';
+
+function uploadAtlas(cv) {
+  gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  texParams(true);
+}
+
+function buildGrid(cssW) {
+  const style = STYLE_ID[cfg.style] != null ? cfg.style : 'ascii';
+  const cols = Math.max(60, Math.min(1150, Math.round(cfg.detail * (nEyes() >= 2 ? 1.15 : 1))));
+  const cellCss = cssW / cols;
+  const cs = CHARSETS[style];
+  grid.samples = style === 'braille' ? 8 : 4;
+  grid.gap = 0;
+  if (cs) {
+    const fontPx = Math.max(4, Math.round(cellCss / 0.6 * dpr));
+    const font = `600 ${fontPx}px ${FONT_STACK}`;
+    const cv = document.createElement('canvas');
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.font = font;
+    const cw = Math.max(2, Math.round(Math.max(ctx.measureText('M').width, cellCss * dpr * 0.95)));   // tiny fonts round down; keep the column count honest
+    const ch = Math.max(4, Math.round(fontPx * 1.04));
+    const draw = (chars, perRow) => {
+      cv.width = cw * perRow; cv.height = ch * Math.ceil(chars.length / perRow);
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.font = font; ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      chars.forEach((c, i) => {
+        const x = (i % perRow) * cw + cw / 2, y = Math.floor(i / perRow) * ch + ch / 2 + fontPx * 0.03;
+        const w = ctx.measureText(c).width;
+        const sx = w > cw * 0.98 ? cw * 0.98 / w : 1;       // squeeze wide glyphs into the cell
+        ctx.setTransform(sx, 0, 0, 1, x, y);
+        ctx.fillText(c, 0, 0);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      });
+    };
+    let glyphs;
+    if (cs.blocks) {                               // drawn as pixel patterns so they fill the cell exactly
+      cv.width = cw * grid.atlasCols; cv.height = ch;
+      const img = ctx.createImageData(cv.width, cv.height);
+      const lv = [0, 0.25, 0.5, 0.75, 1];
+      for (let i = 0; i < 5; i++) for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+        const on = lv[i] === 1 || (lv[i] === 0.25 && x % 2 === 0 && y % 2 === 0) || (lv[i] === 0.5 && (x + y) % 2 === 0) || (lv[i] === 0.75 && !(x % 2 === 1 && y % 2 === 1));
+        const o = (y * cv.width + i * cw + x) * 4;
+        img.data[o] = img.data[o + 1] = img.data[o + 2] = img.data[o + 3] = on ? 255 : 0;
+      }
+      ctx.putImageData(img, 0, 0);
+      uploadAtlas(cv);
+      grid.rampN = 5;
+    } else if (cs.fixed) {
+      glyphs = cs.fixed;
+      grid.rampN = glyphs.length;
+    } else {
+      const cand = [...cs.chars];
+      draw(cand, cand.length);
+      const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+      const cov = cand.map((c, i) => {
+        let s = 0;
+        for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) s += data[((y * cv.width) + i * cw + x) * 4 + 3];
+        return { c, v: s / (cw * ch * 255) };
+      }).sort((a, b) => a.v - b.v);
+      const maxV = cov[cov.length - 1].v;
+      const ramp = [], used = new Set();
+      for (let i = 0; i < cs.n; i++) {
+        const target = maxV * Math.pow(i / (cs.n - 1), 1.15);
+        let best = null, bd = 1e9;
+        for (const o of cov) { if (used.has(o.c)) continue; const d = Math.abs(o.v - target); if (d < bd) { bd = d; best = o; } }
+        if (best) { used.add(best.c); ramp.push(best); }
+      }
+      ramp.sort((a, b) => a.v - b.v);
+      glyphs = ramp.map(o => o.c);
+      grid.rampN = glyphs.length;
+    }
+    if (glyphs) {
+      if (cs.edges) glyphs = glyphs.concat(['-', '/', '|', '\\']);
+      draw(glyphs, grid.atlasCols);
+      uploadAtlas(cv);
+    }
+    grid.cw = cw; grid.ch = ch; grid.dirBase = grid.rampN; grid.dirOK = glyphs && cs.edges ? 1 : 0;
+    grid.edges = cs.edges && cfg.edges ? 1 : 0;
+    grid.shade = cs.shade;
+  } else {
+    const base = cellCss * dpr;
+    let cw, ch;
+    if (style === 'dots') { cw = ch = Math.max(4, Math.round(base * 1.3)); grid.shade = 0.35; }
+    else if (style === 'braille') { cw = Math.max(4, Math.round(base * 1.15)); ch = cw * 2; grid.shade = 0.4; }
+    else if (style === 'slashes') { cw = ch = Math.max(4, Math.round(base * 1.25)); grid.shade = 0.3; }
+    else { cw = ch = Math.max(2, Math.round(base * 1.05)); grid.shade = 0.0; grid.gap = cw >= 5 ? 1 : 0; }
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+    uploadAtlas(cv);
+    grid.cw = cw; grid.ch = ch; grid.rampN = 1; grid.dirBase = 0; grid.edges = 0; grid.dirOK = 0;
+  }
+}
+
+function resize() {
+  const cap = { eco: 1, balanced: 1.5, sharp: 2 }[cfg.quality] || 1.5;
+  dpr = Math.min(window.devicePixelRatio || 1, cap);
+  const r = canvas.getBoundingClientRect();
+  const cssW = Math.max(1, r.width || innerWidth), cssH = Math.max(1, r.height || innerHeight);
+  W = Math.round(cssW * dpr); H = Math.round(cssH * dpr);
+  canvas.width = W; canvas.height = H;
+  layoutEyes();
+  buildGrid(cssW);
+  grid.cols = Math.ceil(W / grid.cw); grid.rows = Math.ceil(H / grid.ch);
+  grid.ox = (W - grid.cols * grid.cw) / 2; grid.oy = (H - grid.rows * grid.ch) / 2;
+  gl.bindTexture(gl.TEXTURE_2D, cellTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, grid.cols, grid.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  texParams(true);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, cellTex, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  placeHud();
+  needsDraw = true;
+}
+
+const nEyes = () => clamp(Math.round(+cfg.eyes || 1), 1, 10);
+const EYE_PAT = [0, 5, 11, 3, 8, 14, 2, 9, 16, 6];        // pattern offsets so every eye of a cluster differs
+const eyeP = new Float32Array(40), eyeQ = new Float32Array(40);
+
+// Places n-1 smaller eyes around the main one: seeded, so the arrangement is stable,
+// and spread by maximising clearance so it suits portrait and landscape alike.
+function clusterLayout(n, main) {
+  const hx = W / 2 / U, hy = H / 2 / U;
+  const out = [{ x: 0, y: 0, s: main, tilt: 0 }];
+  let seed = 1234567 + n * 97 + Math.round(hx * 100) * 13;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const gap = (x, y, s, e) => Math.hypot((x - e.x) / (1.25 * (s + e.s)), (y - e.y) / (0.75 * (s + e.s)));
+  for (let k = 1; k < n; k++) {
+    let best = null, bestScore = -1;
+    for (let i = 0; i < 400; i++) {
+      const s = main * (0.62 - 0.028 * k) * (0.85 + 0.3 * rnd());
+      const x = (rnd() * 2 - 1) * Math.max(0.1, hx - s * 1.4 - 0.08), y = (rnd() * 2 - 1) * Math.max(0.1, hy - s * 0.9 - 0.08);
+      const score = Math.min(...out.map(e => gap(x, y, s, e)));
+      if (score > bestScore) { bestScore = score; best = { x, y, s, tilt: (rnd() - 0.5) * 0.5 }; }
+    }
+    out.push(best);
+  }
+  return out;
+}
+
+function layoutEyes() {
+  const n = nEyes();
+  geo.cluster = null;
+  if (n === 2) {
+    U = Math.min(W / 3.9, H * 0.42) * cfg.eyeSize;
+    Object.assign(geo, { eyeC: [1.0, 0.02], eyeS: 0.8, span: 1.8, asym: 1 });
+  } else {
+    U = Math.min(W * 0.27, H * 0.38) * cfg.eyeSize;
+    const main = n === 1 ? 1 : n <= 4 ? 0.8 : n <= 7 ? 0.7 : 0.62;
+    Object.assign(geo, { eyeC: [0, 0], eyeS: main, span: 1, asym: 0 });
+    if (n > 2) geo.cluster = clusterLayout(n, main);
+  }
+  // Scale the spell circle so its double ring and rune band stay on screen in landscape too.
+  geo.spell = clamp(0.465 * H / (1.53 * U), n === 2 ? 0.62 : 0.8, n === 2 ? 1.3 : 1.0) * (n > 2 ? 0.9 : 1);
+  st.extra = (geo.cluster || []).map(() => ({ x: 0, y: 0, vx: 0, vy: 0, open: 1, blinkT: -10, nextBlink: 2 + Math.random() * 6,
+    w: 10 + Math.random() * 16, wx: 0, wy: 0, nextWander: 0 }));
+}
+
+// Colours ────────────────────────────────────────────────────────────────────
+const pal = {};
+function hexRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return [1, 0, 0];
+  const n = parseInt(m[1], 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+function effectivePalette() {
+  const th = S.THEMES[cfg.theme];
+  const out = {};
+  for (const k of COLOR_KEYS) out[k] = th ? th[k] : cfg[k];
+  return out;
+}
+function updateColors() {
+  const p = effectivePalette();
+  for (const k of COLOR_KEYS) pal[k] = hexRgb(p[k]);
+  const d = dimPalette();
+  dpal.irisColor = hexRgb(d.dimWall); dpal.veinColor = hexRgb(d.dimVein); dpal.scleraColor = hexRgb(d.dimEye);
+  dpal.glowColor = hexRgb(d.dimGlow); dpal.spellColor = dpal.veinColor.map(v => v * 0.6); dpal.inkColor = [0.01, 0, 0.02];
+  setHudColor();
+}
+function setHudColor() {
+  document.documentElement.style.setProperty('--hud', st && st.dimOn ? dimPalette().dimGlow : effectivePalette().spellColor);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Animation state
+// ─────────────────────────────────────────────────────────────────────────────
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+const smooth01 = t => t * t * (3 - 2 * t);
+const wrapP = i => ((i % NP) + NP) % NP;
+
+const st = {
+  time: 0, bgT: 0, rotA: 0, sigRot: 0,
+  lookA: { x: 0, y: 0, vx: 0, vy: 0 }, lookB: { x: 0, y: 0, vx: 0, vy: 0 },
+  wander: { x: 0, y: 0 }, nextSaccade: 0,
+  open: 0, blinkStart: -10, nextBlink: 3.5, lidU: 0, lidL: 1,
+  pupA: 0.16, pupB: 0.16, pupilWheel: 0, hover: 0, agit: 0, wake: 0,
+  modeA: 0, prevA: 0, modeB: 0, prevB: 0, morphT0: -10, morphDur: 0.42, morph: 1, blur: 0,
+  spinImp: 0, wheelAcc: 0, charge: 0,
+  level: 0, creepT: 0, rage: 0, ultLvl: 0, stage: 0, anger: 0,
+  hbPh: 0, pulse: 0,
+  fx: { morph: null, seal: null, dim: null, ult: null, eyes: null },
+  dimOn: false, dimMix: 0, tunT: 0, tunV: 0, vp: { x: 0, y: 0, vx: 0, vy: 0 }, wallEyes: 0,
+  flash: 0, glitchKick: 0, shakeAmt: 0, shockT0: -10, strikeT0: -10, strikeS: 1, strikeN: 0, flipT0: null, flipU: [0, 0, -1, 1], sealStart: -10, sealHex: 0,
+  tears: [], pool: 0, nextTear: 0, tearA: 0, flickT: -10, flickDur: 0, nextWatcher: 0, nextWhisper: 45, nextAmbEv: 10,
+  watchers: [], lastAuto: 0,
+  ptr: null, lastMove: 0, lastPtrT: 0,
+};
+if (DBG.dim) { st.dimOn = true; st.dimMix = 1; st.tunV = 0.4; st.tunT = 3; }
+function setModeNow(i) {
+  st.modeA = st.prevA = wrapP(i);
+  st.modeB = st.prevB = cfg.pattern2 >= 0 ? wrapP(cfg.pattern2) : st.modeA;
+  st.morphT0 = -10;
+}
+setModeNow(cfg.pattern);
+st.pupA = st.pupB = PUPIL[st.modeA];
+if (DBG.still) st.open = 1;
+
+function switchTo(m, mB, dur) {
+  st.prevA = st.modeA; st.modeA = wrapP(m);
+  st.prevB = st.modeB; st.modeB = mB == null ? st.modeA : wrapP(mB);
+  st.morphT0 = st.time; st.morphDur = dur || 0.42;
+  hudScramble = 0.5;
+}
+
+function bumpRage(v) { if (cfg.rage) st.rage = Math.min(0.6, st.rage + v); }
+function strike(s) {                                 // during the ultimate, its own ring, as it always was
+  if (st.fx.ult) { st.shockT0 = st.time; return false; }
+  st.strikeT0 = st.time; st.strikeS = s; st.strikeN = (st.strikeN + 1) % 61;
+  if (st.dimOn) return false;                        // inside the eye the strike isn't drawn, so it isn't heard
+  Sound.strike(s); return true;
+}
+const strikes = () => !st.fx.ult && !st.dimOn;       // will the next strike be the new one (drawn and heard)?
+
+// Click: spin up hard, morph to the next pattern at full speed, spin down with a seal flash.
+function doMorph(dir = 1, target = null, spinOnly = false) {
+  const t = st.time;
+  if (st.fx.morph && t - st.fx.morph.t0 < 0.7) return;
+  let to = st.modeA, toB = st.modeB;
+  if (!spinOnly) {
+    to = target != null ? wrapP(target) : wrapP(st.modeA + dir);
+    toB = cfg.pattern2 >= 0 ? (target != null ? st.modeB : wrapP(st.modeB + dir)) : to;
+  }
+  st.fx.morph = { t0: t, to, toB, dir: dir >= 0 ? 1 : -1, switched: spinOnly, sang: false, sealed: false };
+  if (!spinOnly && target == null) cfg.pattern = to;
+  st.lastAuto = t;
+  bumpRage(0.035);
+  Sound.spin();
+  if (strikes()) Sound.prepStrike(1);
+}
+function randomPattern(excl) { let m; do { m = (Math.random() * NP) | 0; } while (m === excl); return m; }
+
+function doSeal() {
+  if (st.fx.seal && st.time - st.fx.seal.t0 < 1.2) return;
+  st.fx.seal = { t0: st.time, hit: false };
+  bumpRage(0.06);
+  Sound.seal();
+  if (strikes()) Sound.prepStrike(1.3);
+  hudMsg('SEAL');
+}
+// The other dimension: the Hollow, inside the eye. Middle-click dives into the pupil; the next
+// middle-click flies out through the pupil at the far end of the tunnel.
+const DIM_COLOR_KEYS = ['dimWall', 'dimVein', 'dimEye', 'dimGlow'];
+const dpal = {};
+function dimPalette() {
+  if (cfg.dimTheme === 'eye' || !cfg.dimTheme) {         // inside a red eye, everything is red
+    const e = effectivePalette();
+    return { dimWall: e.irisColor, dimVein: e.veinColor, dimEye: e.scleraColor, dimGlow: e.spellColor };
+  }
+  const th = S.DIM_THEMES[cfg.dimTheme];
+  const out = {};
+  for (const k of DIM_COLOR_KEYS) out[k] = th ? th[k] : cfg[k];
+  return out;
+}
+const DIVE = 1.3, EMERGE = 1.5;
+function doDimension() {
+  if (st.fx.dim) return;                         // a crossing is already under way
+  const enter = !st.dimOn;
+  st.fx.dim = { t0: st.time, enter, done: false, zc: null };
+  bumpRage(0.06);
+  Sound.rift(enter);
+}
+function doEyes() {
+  if (st.dimOn) { st.wallEyes = 1; Sound.eyes(); hudMsg('THEY ALL SEE YOU', 2); st.glitchKick = Math.max(st.glitchKick, 0.5); return; }
+  if (st.fx.eyes && st.time - st.fx.eyes.t0 < 3.2) return;
+  st.watchers = st.watchers.filter(w => !w.swarm);
+  st.fx.eyes = { t0: st.time, n: 0, total: 16 - Math.min(4, st.watchers.length), blink: false, msg: false };
+  bumpRage(0.05);
+  st.glitchKick = Math.max(st.glitchKick, 0.55);
+  Sound.eyes();
+  hudMsg('A HUNDRED EYES', 2);
+}
+function doUltimate() {
+  if (st.fx.ult) return;
+  st.fx.ult = { t0: st.time, ci: 0, climax: false, eyes: false };
+  bumpRage(0.2);
+  Sound.ultimate();
+  hudMsg('ETERNAL NIGHT', 7);
+}
+
+function runAction(name) {
+  switch (name) {
+    case 'next': doMorph(1); break;
+    case 'prev': doMorph(-1); break;
+    case 'random': doMorph(1, randomPattern(st.modeA)); break;
+    case 'seal': doSeal(); break;
+    case 'mirror': case 'dimension': doDimension(); break;
+    case 'eyes': doEyes(); break;
+    case 'ultimate': doUltimate(); break;
+    case 'reset': applyConfig(Object.assign({}, S.DEFAULTS), 'panel'); break;
+  }
+}
+
+// Input ──────────────────────────────────────────────────────────────────────
+const inp = { downT: -1, clicks: [], holdFired: false, chargeSnd: false };
+const ultHold = () => cfg.ultimate === 'hold' || cfg.ultimate === 'both';
+const ultTriple = () => cfg.ultimate === 'triple' || cfg.ultimate === 'both';
+
+function onPointer(x, y) {
+  const now = performance.now();
+  if (st.ptr) {
+    const dt = Math.max(1, now - st.lastPtrT) / 1000;
+    const d = Math.hypot(x - st.ptr.x, y - st.ptr.y) * dpr / U;
+    st.agit = Math.min(1, Math.max(st.agit, (d / dt) / 9));
+  }
+  if (st.time - st.lastMove > 60) { st.wake = 1; st.flash = Math.max(st.flash, 0.3); }
+  st.ptr = { x, y }; st.lastPtrT = now; st.lastMove = st.time;
+}
+function inputDown(btn, x, y) {
+  if (x != null) onPointer(x, y);
+  Sound.unlock();
+  if (btn === 1) {
+    if (cfg.middleclick === 'dimension') doDimension();
+    else if (cfg.middleclick === 'eyes') doEyes();
+    return;
+  }
+  if (btn === 2) {
+    if (cfg.rightclick === 'eyes') doEyes();
+    else if (cfg.rightclick === 'dimension' || cfg.rightclick === 'mirror') doDimension();
+    else if (cfg.rightclick === 'prev') doMorph(-1);
+    return;
+  }
+  if (btn !== 0) return;
+  if (st.dimOn) st.tunV += 3;                        // inside the Hollow a click is also a lunge forward
+  const now = st.time;
+  inp.downT = now; inp.holdFired = false; inp.chargeSnd = false;
+  inp.clicks = inp.clicks.filter(t => now - t < 0.6);
+  inp.clicks.push(now);
+  if (inp.clicks.length >= 3 && ultTriple()) { inp.clicks = []; doUltimate(); return; }
+  if (inp.clicks.length === 2 && now - inp.clicks[0] < 0.4 && cfg.dblclick === 'seal') doSeal();
+  if (cfg.click === 'next') doMorph(1);
+  else if (cfg.click === 'random') doMorph(1, randomPattern(st.modeA));
+  else if (cfg.click === 'spin') doMorph(1, null, true);
+}
+function inputUp(btn) { if (btn === 0 || btn == null) inp.downT = -1; }
+function onWheel(dy, mode) {
+  if (mode === 1) dy *= 33; else if (mode === 2) dy *= 400;
+  dy = clamp(dy, -240, 240);
+  if (st.dimOn) st.tunV = clamp(st.tunV - dy * 0.02, -4, 14);       // scroll flies you deeper, or back
+  if (cfg.wheel === 'spin') {
+    st.spinImp = clamp(st.spinImp - dy * 0.035, -30, 30);
+    st.pupilWheel = clamp(st.pupilWheel - dy * 0.0005, -0.07, 0.1);
+    st.sigImp = clamp((st.sigImp || 0) - dy * 0.0006, -0.5, 0.5);
+    Sound.tick(dy < 0 ? 1 : -1);
+  } else if (cfg.wheel === 'pattern') {
+    st.wheelAcc += dy;
+    if (Math.abs(st.wheelAcc) > 140) { doMorph(st.wheelAcc > 0 ? 1 : -1); st.wheelAcc = 0; }
+  }
+}
+
+// Watchers (eyes in the dark) ────────────────────────────────────────────────
+function spawnWatcher(fast, o = {}) {
+  const max = o.max || (fast ? 16 : 6);
+  if (st.watchers.length >= max) return false;
+  const hx = W / 2 / U, hy = H / 2 / U;
+  const ex = geo.eyeC[0] + geo.eyeS * 1.15, ey = geo.eyeS * 0.7;
+  for (let tries = 0; tries < 40; tries++) {
+    const x = (Math.random() * 2 - 1) * hx * 0.93, y = (Math.random() * 2 - 1) * hy * 0.88;
+    const s = o.swarm ? 0.07 + Math.pow(Math.random(), 1.6) * 0.27 : 0.13 + Math.random() * 0.13;
+    if (Math.abs(x) < ex + s && Math.abs(y) < ey + s) continue;
+    if (geo.cluster && geo.cluster.some(e => Math.abs(x - e.x) < e.s * 1.2 + s && Math.abs(y - e.y) < e.s * 0.7 + s)) continue;
+    if (st.watchers.some(w => Math.hypot(w.x - x, w.y - y) < (w.s + s) * (o.swarm ? 1.45 : 1.9))) continue;
+    st.watchers.push({ x, y, s, born: st.time, life: o.life || (fast ? 99 : 5 + Math.random() * 8), open: 0,
+      blinkT: st.time + (o.swarm ? 60 : 1 + Math.random() * 3), fast, swarm: !!o.swarm });
+    if (!fast) Sound.watcher();
+    return true;
+  }
+  return false;
+}
+function updateWatchers(dt) {
+  const t = st.time;
+  const live = st.watchers.filter(w => t - w.born < w.life).length;
+  let want = cfg.watchers && st.level > 0.55 ? Math.min(6, 1 + Math.floor((st.level - 0.55) / 0.45 * 6)) : 0;
+  if (live < want && t > st.nextWatcher) { spawnWatcher(false); st.nextWatcher = t + 1.5 + Math.random() * 4; }
+  // Even when calm, now and then a lone eye opens somewhere in the dark.
+  if (cfg.watchers && want === 0 && live === 0 && t > (st.nextLone || 50)) {
+    st.nextLone = t + 70 + Math.random() * 70;
+    spawnWatcher(false, { life: 3.5 + Math.random() * 2.5 });
+  }
+  const cur = st.ptr ? [(st.ptr.x * dpr - W / 2) / U, (H / 2 - st.ptr.y * dpr) / U] : null;
+  for (const w of st.watchers) {
+    const age = t - w.born;
+    // Shy: an eye in the dark snaps shut when the cursor comes close, and opens somewhere else.
+    if (cur && !w.fast && !w.shy && age < w.life && Math.hypot(cur[0] - w.x, cur[1] - w.y) < w.s * 2.6) {
+      w.shy = true; w.life = age; st.nextWatcher = t + 1 + Math.random(); Sound.watcher();
+    }
+    let target = age < w.life ? 1 : 0;
+    if (t > w.blinkT) { if (t - w.blinkT < 0.16) target = 0; else w.blinkT = t + (w.swarm ? 60 : 2 + Math.random() * 4); }
+    w.open += (target - w.open) * (1 - Math.exp(-dt * (w.fast || w.shy ? 16 : target > w.open ? 5 : 9)));
+  }
+  st.watchers = st.watchers.filter(w => t - w.born < w.life || w.open > 0.01);
+  beArr.fill(0);
+  st.watchers.slice(0, 16).forEach((w, i) => { beArr[i * 4] = w.x; beArr[i * 4 + 1] = w.y; beArr[i * 4 + 2] = w.s; beArr[i * 4 + 3] = w.open; });
+}
+
+// Blood tears: each stream hangs at the lid, breaks free, runs with a stick-slip motion,
+// fattens into a drop at its end and lets it fall.
+function updateTears(dt, target) {
+  const t = st.time;
+  st.pool += ((target > 0.01 ? 0.3 + 0.7 * target : 0) - st.pool) * (1 - Math.exp(-dt * 0.8));
+  const want = target > 0.01 ? Math.min(4, 1 + Math.floor(target * 3.2)) : 0;
+  if (st.tears.length < want && t > st.nextTear && st.pool > 0.25) {
+    const slots = [-0.3, 0.27, -0.07, 0.46, -0.52, 0.1];
+    const x = slots.find(v => !st.tears.some(d => Math.abs(d.x - v) < 0.12));
+    if (x != null) st.tears.push({ x: x + (Math.random() - 0.5) * 0.06, len: 0, head: 0.004, size: 0.022, v: 0,
+      stick: 0.5 + Math.random(), max: 0.55 + Math.random() * 1.1, fall: false, fv: 0 });
+    st.nextTear = t + 0.8 + Math.random() * 1.6;
+  }
+  for (const d of st.tears) {
+    if (d.size < 0.058) d.size += dt * 0.026;
+    if (d.fall) {
+      d.fv += 3.2 * dt; d.head += d.fv * dt;
+      if (d.head > d.len + 4) { d.fall = false; d.head = d.len; d.size = 0.022; d.stick = 0.8 + Math.random() * 2; d.max = Math.min(2.2, d.max + 0.15 + Math.random() * 0.3); }
+      continue;
+    }
+    if (d.stick > 0) { d.stick -= dt; d.v *= Math.exp(-dt * 8); }
+    else {
+      d.v += (0.06 + d.size * 3.2 - d.v * 2.2) * dt;
+      if (Math.random() < dt * 0.7) d.stick = 0.12 + Math.random() * 0.7;
+    }
+    d.len = Math.min(d.max, d.len + d.v * dt);
+    d.head = Math.max(d.len, 0.004);
+    if (d.len >= d.max && d.size >= 0.052) { d.fall = true; d.fv = 0.25; Sound.drip(); }
+  }
+  if (target <= 0.01 && st.tearA < 0.02) { st.tears = []; st.pool = 0; }
+  for (const k in tearArr) tearArr[k].fill(0);
+  st.tears.slice(0, 4).forEach((d, i) => { tearArr.x[i] = d.x; tearArr.l[i] = d.len; tearArr.h[i] = d.head; tearArr.s[i] = d.size; });
+}
+
+// Per-frame update ───────────────────────────────────────────────────────────
+function spring(o, tx, ty, w, dt) {
+  const steps = Math.ceil(dt / (1 / 120));
+  const h = dt / steps;
+  for (let i = 0; i < steps; i++) {
+    o.vx += (w * w * (tx - o.x) - 2 * w * o.vx) * h; o.x += o.vx * h;
+    o.vy += (w * w * (ty - o.y) - 2 * w * o.vy) * h; o.y += o.vy * h;
+  }
+}
+function heartbeatShape(ph) { return Math.exp(-Math.pow(ph / 0.05, 2)) + 0.6 * Math.exp(-Math.pow((ph - 0.2) / 0.05, 2)); }
+
+function gazeTarget(cx, cy, s, mirror) {
+  if (!st.ptr || !cfg.follow) return [0, 0];
+  const sx = ((st.ptr.x * dpr) - W / 2) / U, sy = (H / 2 - st.ptr.y * dpr) / U;
+  let vx = (sx - cx) / s, vy = (sy - cy) / s;
+  if (mirror) vx = -vx;
+  const m = Math.hypot(vx, vy) || 1e-6;
+  const f = 1 - Math.exp(-m / 0.85);
+  return [vx / m * 0.40 * f * cfg.sensitivity, vy / m * 0.25 * f * cfg.sensitivity];
+}
+
+function updateLevel(dt) {
+  st.creepT += dt;
+  const M = Math.max(1, cfg.creepMinutes) * 60;
+  let base;
+  if (DBG.level != null) base = DBG.level;
+  else if (cfg.creep === 'fixed') base = cfg.level;
+  else if (cfg.creep === 'rise') base = smooth01(Math.min(1, st.creepT / M));
+  else {
+    const u = st.creepT % (2 * M);
+    base = u < M ? smooth01(u / M) : u < 1.3 * M ? 1 : u < 1.8 * M ? 1 - smooth01((u - 1.3 * M) / (0.5 * M)) : 0;
+  }
+  st.rage *= Math.exp(-dt / 90);
+  st.ultLvl = Math.max(0, st.ultLvl - dt / 25);
+  const target = clamp(Math.max(base + st.rage, st.ultLvl), 0, 1);
+  st.level += (target - st.level) * (1 - Math.exp(-dt * (DBG.level != null ? 50 : 0.8)));
+  const up = (st.stage + 1) / 5 + 0.01, down = st.stage / 5 - 0.03;
+  if (st.stage < 4 && st.level >= up) { st.stage++; onStage(st.stage, true); }
+  else if (st.stage > 0 && st.level < down) { st.stage--; onStage(st.stage, false); }
+}
+function onStage(n, rising) {
+  hudMsg(`${ROMAN[n]} :: ${STAGES[n]}`, 2.5);
+  if (rising) { Sound.stage(n); st.glitchKick = Math.max(st.glitchKick, 0.5); st.flash = Math.max(st.flash, 0.25); }
+  Sound.ambLevel(st.level);
+}
+
+function runEffects(t, dt) {
+  const o = { spin: 0, twist: 0, neg: 0, dark: 0, draw: 1, ignite: 0, lid: 0, pupil: 1, penta: 0, satel: 0, anger: 0, tears: 0, zoom: null, exitR: 0, tunFade: 1, dimUlt: 0 };
+  const ey = st.fx.eyes;
+  if (ey) {                                          // a hundred eyes: the dark splits open everywhere
+    const k = t - ey.t0;
+    while (ey.n < ey.total && k >= ey.n * 0.05) {
+      spawnWatcher(true, { swarm: true, max: 16, life: 3.4 - ey.n * 0.05 + Math.random() * 0.5 });
+      ey.n++;
+    }
+    if (!ey.blink && k >= 2.1) { ey.blink = true; for (const w of st.watchers) if (w.swarm) w.blinkT = t; Sound.blinkAll(); }
+    if (!ey.msg && k >= 2.4) { ey.msg = true; hudMsg('I SEE YOU', 1.6); st.glitchKick = Math.max(st.glitchKick, 0.4); }
+    const env = smooth01(clamp(k / 0.35, 0, 1)) * (1 - smooth01(clamp((k - 3.1) / 0.8, 0, 1)));
+    o.dark = Math.max(o.dark, 0.6 * env);
+    o.pupil *= 1 - 0.55 * env;
+    o.lid += 0.15 * env;
+    o.spin += -5 * env;
+    o.anger = Math.max(o.anger, 0.5 * env);
+    if (k > 4.2) st.fx.eyes = null;
+  }
+  const m = st.fx.morph;
+  if (m) {
+    const k = t - m.t0;
+    const up = smooth01(clamp(k / 0.28, 0, 1)), down = 1 - smooth01(clamp((k - 0.78) / 0.7, 0, 1));
+    o.spin += 26 * up * down * m.dir;
+    if (!m.switched && k >= 0.3) { m.switched = true; switchTo(m.to, m.toB); }
+    if (!m.inhaled && k >= 0.3) { m.inhaled = true; if (strikes()) Sound.inhale(0.72 - k); }
+    if (!m.sang && k >= 0.64) { m.sang = true; Sound.activate(st.modeA, st.stage, strikes()); }
+    if (!m.sealed && k >= 0.72) {
+      m.sealed = true; st.sealStart = t; st.sealHex = st.modeA >= 6 ? 1 : 0; strike(1);
+      st.flash = Math.max(st.flash, 0.55); st.glitchKick = Math.max(st.glitchKick, 0.45); st.shakeAmt = Math.max(st.shakeAmt, 0.012);
+    }
+    if (k < 0.32) st.glitchKick = Math.max(st.glitchKick, 0.22 * up);
+    o.pupil *= 1 + 0.3 * up * (k < 0.72 ? 1 : Math.max(0, 1 - (k - 0.72) * 3));
+    if (k > 1.6) st.fx.morph = null;
+  }
+  const s = st.fx.seal;
+  if (s) {
+    const k = t - s.t0;
+    o.draw = Math.min(o.draw, smooth01(clamp(k / 0.85, 0, 1)));
+    o.ignite = Math.max(o.ignite, k < 0.85 ? 1 : Math.exp(-(k - 0.85) * 1.2));
+    o.penta = Math.max(o.penta, k < 0.85 ? smooth01(k / 0.85) : Math.exp(-(k - 0.85) * 0.8));
+    o.lid += 0.16 * (k < 0.12 ? k / 0.12 : Math.exp(-(k - 0.12) * 1.4));
+    o.pupil *= 1 - 0.45 * clamp(1 - Math.abs(k - 0.9) / 1.2, 0, 1);
+    if (!s.hit && k >= 0.85) {
+      s.hit = true; const heard = strike(1.3); st.sealStart = t; st.sealHex = 1;
+      st.flash = Math.max(st.flash, 0.5); st.shakeAmt = Math.max(st.shakeAmt, 0.03); st.glitchKick = Math.max(st.glitchKick, 0.35);
+      if (!heard) Sound.sealHit();
+    }
+    if (k > 3.6) st.fx.seal = null;
+  }
+  const dm = st.fx.dim;
+  if (dm) {
+    const k = t - dm.t0;
+    if (dm.enter) {                                  // dive into the pupil
+      if (k < DIVE) {
+        if (!dm.zc) dm.zc = [geo.eyeC[0] + st.lookA.x * geo.eyeS, geo.eyeC[1] + st.lookA.y * geo.eyeS];
+        const a = k / DIVE, e = a * a * a;
+        o.zoom = [dm.zc[0], dm.zc[1], Math.exp(4.2 * e)];
+        o.twist += 1.6 * e;
+        o.spin += 10 * a;
+        o.pupil *= 1 + 1.4 * a;
+      } else {
+        if (!dm.done) {
+          dm.done = true; st.dimOn = true;
+          st.tunT = 0; st.tunV = 8; st.tunFadeT0 = t;
+          Object.assign(st.vp, { x: 0, y: 0, vx: 0, vy: 0 });
+          hudMsg('INSIDE THE EYE', 2.6);
+          Sound.setDim(true); setHudColor();
+        }
+        if (k > DIVE + 1.2) st.fx.dim = null;
+      }
+    } else {                                         // rush to the far end and burst out through its pupil
+      if (k < EMERGE) {
+        const a = k / EMERGE;
+        st.tunV = Math.max(st.tunV, 2 + 12 * a * a);
+        const g = smooth01(clamp((k - 0.25) / (EMERGE - 0.25), 0, 1));
+        o.exitR = g * g * 4.5;
+        o.zoom = [st.vp.x, st.vp.y, 0.12 + 0.88 * g];
+      } else {
+        if (!dm.done) {
+          dm.done = true; st.dimOn = false; st.flipT0 = t;      // and every cell of the world turns back over
+          Sound.flaps();
+          st.flash = Math.max(st.flash, 0.25);
+          hudMsg('SOMETHING FOLLOWED YOU', 2.6);
+          Sound.setDim(false); setHudColor();
+          if (cfg.watchers) for (let i = 0; i < 2; i++) spawnWatcher(false);
+        }
+        if (k > EMERGE + 0.6) st.fx.dim = null;
+      }
+    }
+  }
+  st.dimMix += ((st.dimOn ? 1 : 0) - st.dimMix) * (1 - Math.exp(-dt * 14));
+  o.tunFade = st.dimOn ? smooth01(clamp((t - (st.tunFadeT0 || -9)) / 0.9, 0, 1)) : 1;
+  const u = st.fx.ult;
+  if (u) {
+    const k = t - u.t0;
+    const charge = clamp(k / 1.6, 0, 1);
+    const rel = 1 - smooth01(clamp((k - 7.0) / 2.0, 0, 1));
+    o.dark = Math.max(o.dark, smooth01(clamp(k / 1.0, 0, 1)) * (k < 2.6 ? 0.92 : 0.75) * rel);
+    o.spin += k < 2.6 ? 3 + 30 * charge * charge : (3 + 14 * Math.exp(-(k - 2.6) * 1.5)) * rel;
+    const cyc = [0.35, 0.65, 0.95, 1.25, 1.5, 1.72];
+    while (u.ci < cyc.length && k >= cyc[u.ci]) { const r = randomPattern(st.modeA); switchTo(r, cfg.pattern2 >= 0 ? randomPattern(st.modeB) : null, 0.14); u.ci++; }
+    if (k >= 1.6) {
+      o.draw = Math.min(o.draw, smooth01(clamp((k - 1.6) / 0.9, 0, 1)));
+      o.ignite = Math.max(o.ignite, (k < 7 ? 0.8 + 0.2 * Math.sin(k * 17) * Math.sin(k * 5.3) : 1) * rel);
+      o.penta = Math.max(o.penta, rel); o.satel = Math.max(o.satel, rel);
+    }
+    if (!u.eyes && k >= 1.9) { u.eyes = true; if (cfg.watchers) for (let i = 0; i < 10; i++) spawnWatcher(true, { max: 16 }); Sound.watcher(); }
+    if (!u.climax && k >= 2.6) {
+      u.climax = true; switchTo(ETERNAL, null, 0.3);
+      st.flash = 1; st.shockT0 = t; st.shakeAmt = 0.07; st.glitchKick = 1; st.sealStart = t; st.sealHex = 1;
+    }
+    if (k >= 2.6) o.neg = Math.max(o.neg, Math.max(0, 1 - (k - 2.6) / 0.6));
+    if (!u.back && k >= 7.4) { u.back = true; switchTo(cfg.pattern, cfg.pattern2 >= 0 ? cfg.pattern2 : null, 0.9); Sound.activate(cfg.pattern, st.stage); }
+    if (k < 2.6) st.shakeAmt = Math.max(st.shakeAmt, 0.014 * charge * (0.4 + st.pulse));
+    o.tears = k >= 1.8 && cfg.tears ? clamp((k - 1.8) / 3.2, 0, 1) : 0;
+    o.lid += 0.12 * charge * rel;
+    o.pupil *= k < 2.6 ? 1 - 0.5 * charge : 0.55 + 0.45 * (1 - rel);
+    o.anger = rel;
+    if (st.dimOn) {                                // inside the Hollow: the rings ignite, a seal turns, every eye opens, it pulls you in
+      o.dimUlt = (k < 1.6 ? 0.3 * charge : Math.max(0.3, smooth01(clamp((k - 1.6) / 0.5, 0, 1)))) * rel;
+      if (k >= 1.9 && k < 7.4) st.wallEyes = 1;
+      if (!u.rush && k >= 2.6) { u.rush = true; st.tunV = 12; }
+    }
+    st.ultLvl = Math.max(st.ultLvl, 1);
+    if (k > 9.2) {
+      st.fx.ult = null;
+      for (const w of st.watchers) if (w.fast) w.life = st.time - w.born;
+    }
+  }
+  if (st.flipT0 != null && !st.dimOn) {             // as the cards start to turn, the pupil gasps and the iris whirls
+    const ck = t - st.flipT0 - 0.3;
+    if (ck >= 0 && ck < 2.6) {
+      o.pupil *= 1 + 0.55 * Math.exp(-ck * 2.0) * Math.cos(ck * 5.2);
+      o.spin += 11 * Math.exp(-Math.max(0, ck - 0.32) * 1.7) * smooth01(clamp(ck / 0.32, 0, 1));
+      if (ck > 0.3 && ck < 0.45) st.shakeAmt = Math.max(st.shakeAmt, 0.018);
+    }
+  }
+  return o;
+}
+
+function update(dt) {
+  st.time += dt;
+  const t = st.time;
+  st.bgT += dt * cfg.bgSpeed;
+  const idle = t - st.lastMove;
+
+  while (DBG.acts.length && t >= DBG.acts[0].t) {
+    const a = DBG.acts.shift();
+    if (a.n === 'click') inputDown(0); else if (a.n === 'right') inputDown(2); else if (a.n === 'dbl') { inputDown(0); inputDown(0); }
+    else if (a.n === 'ult') doUltimate(); else if (a.n === 'seal') doSeal(); else if (a.n === 'mirror' || a.n === 'dim') doDimension(); else if (a.n === 'up') inputUp(0);
+    else if (a.n === 'wheel') onWheel(-300, 0);
+    else if (a.n === 'eyes') doEyes();
+  }
+
+  // Hold the button to charge the ultimate.
+  let charge = 0;
+  if (inp.downT >= 0 && ultHold() && !st.fx.ult) {
+    const h = t - inp.downT;
+    charge = clamp((h - 0.3) / 0.8, 0, 1);
+    if (h > 0.3 && !inp.chargeSnd) { inp.chargeSnd = true; Sound.charge(); }
+    if (h >= 1.1 && !inp.holdFired) { inp.holdFired = true; doUltimate(); }
+  }
+  st.charge += (charge - st.charge) * (1 - Math.exp(-dt * 10));
+  if (st.charge > 0.05) st.shakeAmt = Math.max(st.shakeAmt, 0.008 * st.charge);
+
+  updateLevel(dt);
+  const fx = runEffects(t, dt);
+  updateWatchers(dt);
+
+  // Heartbeat: faster as the eye gets angrier.
+  const hbRate = 1.05 * (1 + 0.45 * st.level + (st.fx.ult ? 0.9 : 0));
+  const prevPh = st.hbPh;
+  st.hbPh = (st.hbPh + dt * hbRate) % 1;
+  st.pulse = heartbeatShape(st.hbPh);
+  if (st.hbPh < prevPh) { Sound.heartbeat(0.42 + 0.65 * st.level + (st.fx.ult ? 0.3 : 0)); Sound.beep(st.level); }
+  if (t > (st.nextPad || 16)) { st.nextPad = t + 14 + Math.random() * 6; Sound.padStep(); }
+  if (st.dimOn && t > (st.nextDimEv || 0)) { st.nextDimEv = t + 5 + Math.random() * 6; Sound.dimEvent(); }
+
+  // Gaze
+  const cA = geo.eyeC, two = nEyes() === 2;
+  let [tax, tay] = gazeTarget(cA[0], cA[1], geo.eyeS, false);
+  let [tbx, tby] = two ? gazeTarget(-cA[0], cA[1], geo.eyeS, true) : [tax, tay];
+  if (DBG.cursor && !st.ptr) onPointer(DBG.cursor[0], DBG.cursor[1]);
+  let hoverT = 0;
+  if (st.ptr && cfg.follow) {
+    const sx = (st.ptr.x * dpr - W / 2) / U, sy = (H / 2 - st.ptr.y * dpr) / U;
+    const ex = (two ? (sx < 0 ? -cA[0] : cA[0]) : 0);
+    hoverT = Math.hypot(sx - ex - st.lookA.x * geo.eyeS * (sx < 0 && two ? -1 : 1), sy - st.lookA.y * geo.eyeS) < 0.55 * geo.eyeS ? 1 : 0;
+  }
+  if (idle > 3 || !st.ptr || !cfg.follow) {
+    if (t > st.nextSaccade) {
+      const far = Math.random() < 0.15;
+      st.wander = { x: (Math.random() - 0.5) * (far ? 0.6 : 0.16), y: (Math.random() - 0.5) * (far ? 0.3 : 0.08) };
+      st.nextSaccade = t + 0.7 + Math.random() * 2.8;
+    }
+    tax += st.wander.x; tay += st.wander.y; tbx -= st.wander.x; tby += st.wander.y;
+  }
+  if (DBG.look) { tax = DBG.look[0]; tay = DBG.look[1]; tbx = -tax; tby = tay; }
+  const w = idle > 3 ? 26 : 15;
+  spring(st.lookA, clamp(tax, -0.45, 0.45), clamp(tay, -0.27, 0.27), w, dt);
+  spring(st.lookB, clamp(tbx, -0.45, 0.45), clamp(tby, -0.27, 0.27), w, dt);
+
+  if (geo.cluster) {                               // the other eyes of a cluster: own gaze, own blinks
+    geo.cluster.forEach((e, k) => {
+      if (k === 0) return;
+      const x = st.extra[k];
+      let [gx, gy] = gazeTarget(e.x, e.y, e.s, false);
+      if (idle > 3 || !st.ptr || !cfg.follow) {
+        if (t > x.nextWander) { x.wx = (Math.random() - 0.5) * 0.5; x.wy = (Math.random() - 0.5) * 0.25; x.nextWander = t + 0.5 + Math.random() * 3; }
+        gx += x.wx; gy += x.wy;
+      }
+      const c = Math.cos(-e.tilt), sn = Math.sin(-e.tilt);
+      spring(x, clamp(gx * c - gy * sn, -0.45, 0.45), clamp(gx * sn + gy * c, -0.27, 0.27), x.w, dt);
+      if (t > x.nextBlink) { x.blinkT = t; x.nextBlink = t + 2.5 + Math.random() * 7 - 2 * st.level; }
+      const bt = t - x.blinkT;
+      const b = bt < 0.08 ? smooth01(bt / 0.08) : bt < 0.12 ? 1 : bt < 0.3 ? 1 - easeOut((bt - 0.12) / 0.18) : 0;
+      const wake = smooth01(clamp((t - 0.8 - k * 0.22) / 0.6, 0, 1));   // they open one after another
+      x.open = clamp(st.open * wake * (1 - b) + fx.lid * 0.5, 0, 1.15);
+    });
+  }
+  if (st.dimOn) {                                   // inside the Hollow: falling, steering, the lid from inside
+    const uk = st.fx.ult ? t - st.fx.ult.t0 : 9;      // the ultimate's charge holds you still
+    const base = 0.38 * cfg.dimSpeed * (1 + 0.5 * st.level) * (uk < 2.6 ? 1 - clamp(uk / 1.6, 0, 1) : 1);
+    st.tunV += (base - st.tunV) * (1 - Math.exp(-dt * 1.1));
+    st.tunT += st.tunV * dt;
+    if (st.tunT > 1000) st.tunT -= 1000; else if (st.tunT < 0) st.tunT += 1000;   // the tunnel repeats every 1000 rings
+    let tx = 0.22 * Math.sin(t * 0.13), ty = 0.14 * Math.sin(t * 0.19 + 1);
+    if (st.ptr && cfg.follow && idle < 6) {
+      tx = clamp(((st.ptr.x * dpr - W / 2) / U) * 0.35, -0.7, 0.7);
+      ty = clamp(((H / 2 - st.ptr.y * dpr) / U) * 0.35, -0.45, 0.45);
+    }
+    spring(st.vp, tx, ty, 2.4, dt);
+    st.wallEyes *= Math.exp(-dt * 0.45);
+  }
+  st.hover += (hoverT - st.hover) * (1 - Math.exp(-dt * 4));
+  st.agit *= Math.exp(-dt * 1.6);
+  st.wake *= Math.exp(-dt * 2.5);
+
+  // Spin
+  const spin = (0.55 * (1 + 0.6 * st.level) + 2.2 * st.agit + 0.9 * st.hover) * cfg.spin + fx.spin + st.spinImp + 20 * st.charge * st.charge;
+  st.spinImp *= Math.exp(-dt * 1.4);
+  st.rotA = (st.rotA - spin * dt) % (20 * Math.PI);
+  st.blur = clamp(Math.abs(spin) * 0.045 - 0.12, 0, 1.6);
+  st.sigImp = (st.sigImp || 0) * Math.exp(-dt * 1.5);
+  st.sigRot = (st.sigRot + dt * 0.012 * cfg.bgSpeed * (1 + st.level) + (st.sigImp || 0) * dt * 3 + fx.ignite * dt * 0.25) % (2 * Math.PI);
+
+  // Morph progress
+  st.morph = smooth01(clamp((t - st.morphT0) / st.morphDur, 0, 1));
+
+  // Pupils
+  st.pupilWheel *= Math.exp(-dt * 0.35);
+  const pupBase = (m) => (PUPIL[m] * cfg.pupilSize * (1 - 0.28 * st.hover - 0.2 * st.wake) + 0.008 * Math.sin(t * 1.3)) * fx.pupil + st.pupilWheel;
+  const pr = 1 - Math.exp(-dt * (fx.pupil !== 1 ? 12 : 5));
+  st.pupA += (pupBase(st.modeA) - st.pupA) * pr;
+  st.pupB += (pupBase(st.modeB) - st.pupB) * pr;
+
+  // Lids: open on start, blink, droop when idle for long, follow the gaze vertically.
+  if (t >= st.nextBlink && !DBG.still && cfg.blink && !st.fx.ult) {
+    st.blinkStart = t;
+    Sound.blink();
+    st.nextBlink = t + (Math.random() < 0.18 ? 0.32 : 3 + Math.random() * 5.5);
+  }
+  const bt = t - st.blinkStart;
+  let blink = 0;
+  if (bt < 0.27) blink = bt < 0.08 ? smooth01(bt / 0.08) : bt < 0.11 ? 1 : 1 - easeOut((bt - 0.11) / 0.16);
+  const openT = idle > 60 && !st.fx.ult && !DBG.still ? 0.82 : 1;
+  st.open += (openT - st.open) * (1 - Math.exp(-dt * (openT > st.open ? (t < 2 ? 2.2 : 9) : 0.5)));
+  const gazeLift = 1 + 0.5 * st.lookA.y;
+  st.lidU = clamp(st.open * gazeLift * (1 - blink) + 0.08 * st.wake + fx.lid + 0.04 * st.charge, 0, 1.18);
+  st.lidL = clamp(1 - 0.18 * blink - 0.12 * (1 - st.open) - 0.25 * Math.max(0, -st.lookA.y) + 0.5 * fx.lid, 0.5, 1.06);
+
+  // Seal flash, shockwave, flash, glitch, shake, flicker, tears
+  const sd = t - st.sealStart;
+  st.seal = sd < 0 ? 0 : smooth01(Math.min(1, sd / 0.15)) * Math.exp(-sd * 1.25);
+  st.shock = t - st.shockT0 < 1.3 ? 0.45 + 4.8 * (t - st.shockT0) : -1;
+  st.flash *= Math.exp(-dt * 5);
+  if (cfg.glitch > 0 && Math.random() < dt * (0.12 + 0.6 * st.level) * cfg.glitch) {
+    st.glitchKick = Math.max(st.glitchKick, 0.12 + 0.35 * Math.random() * (0.5 + st.level));
+    if (st.glitchKick > 0.3) Sound.glitch();
+  }
+  st.glitchKick *= Math.exp(-dt * 7);
+  st.glitch = cfg.glitch * (0.05 + 0.08 * st.level + 0.05 * st.dimMix) + st.glitchKick * Math.min(1, cfg.glitch * 2.2);
+  st.shakeAmt *= Math.exp(-dt * 6);
+  st.shake = [(Math.random() - 0.5) * 2 * st.shakeAmt, (Math.random() - 0.5) * 2 * st.shakeAmt];
+  if (st.level > 0.55 && Math.random() < dt * (st.level - 0.5) * 1.5) { st.flickT = t; st.flickDur = 0.05 + Math.random() * 0.15; }
+  st.flicker = t - st.flickT < st.flickDur ? 0.35 + 0.4 * Math.random() : 1;
+  const tearTarget = cfg.tears ? Math.max(fx.tears, st.level > 0.9 ? (st.level - 0.9) / 0.1 : 0) : 0;
+  const tearAT = tearTarget > 0.01 ? 1 : 0;
+  st.tearA += (tearAT - st.tearA) * (1 - Math.exp(-dt * (tearAT ? 4 : 0.5)));
+  updateTears(dt, tearTarget);
+
+  // Now and then, at higher levels, something whispers.
+  if (st.level > 0.45 && t > st.nextWhisper && !anyFx()) {
+    st.nextWhisper = t + 40 + Math.random() * 60;
+    hudMsg(WHISPERS[(Math.random() * WHISPERS.length) | 0], 2.4);
+    st.glitchKick = Math.max(st.glitchKick, 0.5);
+    if (cfg.ambience) Sound.whisper(0, 2.2);
+  }
+  // Ambient sound events: creaks, breathing, distant thumps, an out-of-tune chime.
+  if (t > st.nextAmbEv) {
+    st.nextAmbEv = t + (24 - 14 * st.level) * (0.6 + Math.random() * 0.8);
+    if (cfg.ambience) Sound.ambientEvent(st.level);
+  }
+
+  st.fxo = fx;
+  st.anger = clamp(st.level * cfg.anger + 0.6 * fx.anger, 0, 1.6);
+
+  if (cfg.autoCycle > 0 && !st.fx.morph && !st.fx.ult && t - st.lastAuto > cfg.autoCycle) doMorph(1);
+  if (Sound.amb && (st.ambT == null || t - st.ambT > 0.5)) { st.ambT = t; Sound.ambLevel(st.level); }
+
+  updateHud(dt);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Rendering
+// ─────────────────────────────────────────────────────────────────────────────
+function draw() {
+  const fx = st.fxo || {};
+  const T = st.time % 7200;
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(vao);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.viewport(0, 0, grid.cols, grid.rows);
+  gl.useProgram(progA);
+  const f1 = (n, v) => { const l = uA[n]; if (l) gl.uniform1f(l, v); };
+  const f2 = (n, a, b) => { const l = uA[n]; if (l) gl.uniform2f(l, a, b); };
+  const f3 = (n, c) => { const l = uA[n]; if (l) gl.uniform3f(l, c[0], c[1], c[2]); };
+  const i1 = (n, v) => { const l = uA[n]; if (l) gl.uniform1i(l, v); };
+  const f4 = (n, c) => { const l = uA[n]; if (l) gl.uniform4f(l, c[0], c[1], c[2], c[3]); };
+  f2('uGrid', grid.cols, grid.rows); f2('uCell', grid.cw, grid.ch); f2('uRes', W, H); f2('uOff', grid.ox, grid.oy);
+  f2('uShake', st.shake ? st.shake[0] : 0, st.shake ? st.shake[1] : 0);
+  const cx = st.ptr ? (st.ptr.x * dpr - W / 2) / U : 0, cy = st.ptr ? (H / 2 - st.ptr.y * dpr) / U : 0;
+  f2('uCursor', cx, cy);
+  f2('uSatPos', W / 2 / U * 0.8, H / 2 / U * 0.66);
+  f1('uUnit', U); f1('uTime', T); f1('uBgT', st.bgT % 7200);
+  i1('uEyes', nEyes());
+  if (geo.cluster && uA.uEyeP) {
+    geo.cluster.forEach((e, k) => {
+      eyeP.set([e.x, e.y, e.s, e.tilt], k * 4);
+      const x = st.extra[k] || { x: 0, y: 0, open: 1 };
+      eyeQ.set([x.x, x.y, x.open, EYE_PAT[k]], k * 4);
+    });
+    gl.uniform4fv(uA.uEyeP, eyeP); gl.uniform4fv(uA.uEyeQ, eyeQ);
+  }
+  f2('uEyeC', geo.eyeC[0], geo.eyeC[1]); f1('uEyeS', geo.eyeS); f1('uAsym', geo.asym); f1('uSpan', geo.span);
+  f2('uIrisA', st.lookA.x, st.lookA.y); f2('uIrisB', st.lookB.x, st.lookB.y); f2('uLids', st.lidU, st.lidL);
+  const rot = DBG.rot != null ? DBG.rot : st.rotA;
+  f1('uRotA', rot); f1('uRotB', rot); f1('uPupA', st.pupA); f1('uPupB', st.pupB);
+  i1('uModeA', st.modeA); i1('uPrevA', st.prevA); i1('uModeB', st.modeB); i1('uPrevB', st.prevB);
+  f1('uMorph', st.morph); f1('uBlur', st.blur);
+  const ps = st.blur > 0.05 ? 3 : 1, pp = st.morph < 0.999 ? 2 : 1;
+  i1('uPatS', ps); i1('uPatN', ps * pp);
+  f1('uLevel', st.level); f1('uAnger', st.anger); f1('uVeins', cfg.veins); f1('uPulse', st.pulse); f1('uCharge', st.charge);
+  f1('uGlitch', st.glitch); f1('uFlash', st.flash); f1('uShock', st.shock); f1('uSeal', st.seal); f1('uSealHex', st.sealHex);
+  f1('uDraw', fx.draw == null ? 1 : fx.draw); f1('uIgnite', fx.ignite || 0); f1('uTwist', fx.twist || 0); f1('uNeg', fx.neg || 0); f1('uDark', fx.dark || 0);
+  f1('uTears', st.pool); f1('uTearsA', st.tearA);
+  if (uA.uTearX) { gl.uniform4fv(uA.uTearX, tearArr.x); gl.uniform4fv(uA.uTearL, tearArr.l); gl.uniform4fv(uA.uTearH, tearArr.h); gl.uniform4fv(uA.uTearS, tearArr.s); }
+  f1('uDrip', (cfg.tendrils > 0 ? smooth01(clamp((st.level - 0.6) / 0.4, 0, 1)) * Math.min(1, cfg.bgIntensity) : 0) + (st.fx.ult ? 0.6 * (fx.tears || 0) : 0));
+  f1('uTopY', H / 2 / U);
+  f1('uDim', st.dimOn ? 1 : 0); f1('uExitR', fx.exitR || 0); f1('uTunFade', fx.tunFade == null ? 1 : fx.tunFade);
+  f1('uDimT', st.tunT); f2('uDimVP', st.vp.x, st.vp.y); f1('uWallEyes', st.wallEyes); f1('uDimDen', cfg.dimEyes); f1('uDimUlt', fx.dimUlt || 0);
+  { const ex = W / 2 + geo.eyeC[0] * U, ey = H / 2 - geo.eyeC[1] * U;   // the cards turn over outward from the eye
+    const k = st.flipT0 == null || st.dimOn ? -1 : st.time - st.flipT0;
+    st.flipU = [ex, ey, k >= 0 && k < FLIP_TOTAL ? k : -1, 0];
+    f4('uFlip', st.flipU); }
+  { const k = st.time - st.strikeT0, on = k >= 0 && k < 0.8;     // two impact frames: white-hot, then black on red
+    f4('uStrike', [on ? k : -1, st.strikeS, st.strikeN, on ? (k < 0.055 ? 2 : k < 0.11 ? 1 : 0) : 0]); }
+  f1('uDirOK', grid.dirOK || 0);
+  { const zl = uA.uZoom; if (zl) { const z = fx.zoom || [0, 0, 1]; gl.uniform3f(zl, z[0], z[1], z[2]); } }
+  f1('uSigRot', st.sigRot); f1('uSpellScale', geo.spell);
+  const bgI = cfg.bgIntensity;
+  f1('uSpells', cfg.spells ? (0.36 + 0.46 * smooth01(st.level)) * bgI : 0);
+  f1('uRunes', cfg.runes ? 1 : 0);
+  f1('uTendril', cfg.tendrils * (0.5 + 0.3 * st.level) * bgI);
+  f1('uSmoke', cfg.smoke * (0.4 + 0.6 * st.level) * bgI);
+  f1('uSatel', cfg.spells ? Math.max(smooth01(clamp((st.level - 0.35) / 0.25, 0, 1)) * bgI, fx.satel || 0) : (fx.satel || 0));
+  f1('uPenta', cfg.spells ? Math.max(smooth01(clamp((st.level - 0.55) / 0.3, 0, 1)) * bgI, fx.penta || 0) : (fx.penta || 0));
+  f1('uFlicker', st.flicker == null ? 1 : st.flicker);
+  i1('uBEN', Math.min(16, st.watchers.length));
+  if (uA.uBE) gl.uniform4fv(uA.uBE, beArr);
+  f3('uPIris', pal.irisColor); f3('uPSclera', pal.scleraColor); f3('uPVein', pal.veinColor);
+  f3('uPBg', pal.spellColor); f3('uPInk', pal.inkColor); f3('uPGlow', pal.glowColor);
+  f3('uQIris', dpal.irisColor); f3('uQSclera', dpal.scleraColor); f3('uQVein', dpal.veinColor);
+  f3('uQBg', dpal.spellColor); f3('uQInk', dpal.inkColor); f3('uQGlow', dpal.glowColor);
+  f1('uSat', cfg.saturation); f1('uBright', cfg.brightness); f1('uGamma', cfg.contrast);
+  i1('uStyle', STYLE_ID[cfg.style] || 0); i1('uSamples', grid.samples);
+  f1('uRampN', grid.rampN); f1('uDirBase', grid.dirBase); f1('uEdges', grid.edges); f1('uShadeMin', grid.shade);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, W, H);
+  gl.useProgram(progB);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cellTex); gl.bindSampler(0, null);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, cellTex); gl.bindSampler(1, linSampler);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, atlasTex); gl.bindSampler(2, null);
+  const b1 = (n, v) => { const l = uB[n]; if (l) gl.uniform1f(l, v); };
+  const b2 = (n, a, b) => { const l = uB[n]; if (l) gl.uniform2f(l, a, b); };
+  if (uB.uFlip) gl.uniform4f(uB.uFlip, st.flipU[0], st.flipU[1], st.flipU[2], st.flipU[3]);
+  if (uB.uCells) gl.uniform1i(uB.uCells, 0);
+  if (uB.uCellsL) gl.uniform1i(uB.uCellsL, 1);
+  if (uB.uAtlas) gl.uniform1i(uB.uAtlas, 2);
+  if (uB.uStyle) gl.uniform1i(uB.uStyle, STYLE_ID[cfg.style] || 0);
+  b2('uGrid', grid.cols, grid.rows); b2('uCell', grid.cw, grid.ch); b2('uRes', W, H); b2('uOff', grid.ox, grid.oy);
+  b1('uAtlasCols', grid.atlasCols); b1('uBloom', cfg.bloom); b1('uRaw', DBG.raw ? 1 : 0);
+  b1('uTime', T); b1('uGlitch', st.glitch); b1('uScan', cfg.scanlines); b1('uGap', grid.gap);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  HUD
+// ─────────────────────────────────────────────────────────────────────────────
+let hudScramble = 0, hudText = '', hudTick = 0, hudMsgText = '', hudMsgT = -10, hudMsgDur = 1.8;
+const SCR = '!<>-_\\/[]{}=+*^?#%@';
+function hudMsg(s, dur) { hudMsgText = s; hudMsgT = st.time; hudMsgDur = dur || 1.8; }
+function placeHud() {
+  hudEl.style.top = (14 + (HOST && HOST.insetTop || 0)) + 'px';
+  if (!PREVIEW) hudEl.style.right = (20 + (HOST && HOST.insetRight || 0)) + 'px';
+  hudEl.style.display = cfg.hud ? 'block' : 'none';
+  hudText = '';
+}
+function scramble(s, keepFrac) {
+  const keep = Math.floor(s.length * keepFrac);
+  return [...s].map((c, i) => (i < keep || c === ' ') ? c : SCR[(Math.random() * SCR.length) | 0]).join('');
+}
+function updateHud(dt) {
+  if (!cfg.hud) return;
+  hudTick += dt;
+  if (hudTick < 0.05) return;
+  hudTick = 0;
+  let name = PATTERNS[st.modeA];
+  if (nEyes() === 2 && st.modeB !== st.modeA) name += ' | ' + PATTERNS[st.modeB];
+  else if (nEyes() > 2) name += '  x' + nEyes();
+  if (hudScramble > 0) { hudScramble -= 0.05; name = scramble(name, 1 - hudScramble / 0.5); }
+  const snd = cfg.sound ? (Sound.ctx && Sound.ctx.state === 'running' || (HOST && HOST.noAudio) ? 'ON' : 'ON*') : 'OFF';
+  let s = `[ <(*)> sound: ${snd} ]\n[ ${name} :: ${String(st.modeA + 1).padStart(2, '0')}/${NP} ]\n[ ${ROMAN[st.stage]} :: ${STAGES[st.stage]} ]`;
+  const age = st.time - hudMsgT;
+  if (age < hudMsgDur) s += `\n[ >> ${age < 0.4 ? scramble(hudMsgText, age / 0.4) : hudMsgText} << ]`;
+  if (cfg.debug || qp.has('debug')) s += `\n[ ${fpsMeter.fps.toFixed(0)} fps  ${fpsMeter.ms.toFixed(2)} ms  ${grid.cols}x${grid.rows}  lvl ${st.level.toFixed(2)} ]`;
+  if (s !== hudText) { hudText = s; hudEl.textContent = s; }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Sound: everything is synthesised (nothing to download).
+// ─────────────────────────────────────────────────────────────────────────────
+const Sound = {
+  ctx: null, master: null, bus: null, verb: null, noiseBuf: null, amb: null, paused: false, lastTick: 0,
+  init() {
+    if (this.ctx) return true;
+    if (HOST && HOST.noAudio) return false;           // only one wallpaper window per machine makes sound
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    try { this.ctx = new AC({ latencyHint: 'playback' }); } catch (e) { try { this.ctx = new AC(); } catch (e2) { return false; } }
+    const c = this.ctx;
+    if (this.paused) c.suspend().catch(() => {});        // created while muted or paused: stay silent
+    this.master = c.createGain(); this.master.gain.value = 0;
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -14; comp.ratio.value = 6; comp.attack.value = 0.003; comp.release.value = 0.25;
+    this.master.connect(comp); comp.connect(c.destination);
+    // The world's sound (everything on the bus, and the reverb) passes a shelf and a gain before the master:
+    // both do nothing (0 dB, x1) until the strike ducks it or the way home muffles it. Rendered sounds skip them.
+    this.world = c.createBiquadFilter(); this.world.type = 'highshelf'; this.world.frequency.value = 170; this.world.gain.value = 0;
+    this.duck = c.createGain(); this.world.connect(this.duck); this.duck.connect(this.master);
+    this.bus = c.createGain(); this.bus.connect(this.world);
+    this.verb = c.createConvolver(); this.verb.buffer = this.impulse(3.2, 2.6);
+    const vg = c.createGain(); vg.gain.value = 0.9; this.verb.connect(vg); vg.connect(this.world);
+    const len = c.sampleRate * 2;
+    this.noiseBuf = c.createBuffer(1, len, c.sampleRate);
+    const d = this.noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    return true;
+  },
+  impulse(sec, decay) {
+    const c = this.ctx, n = Math.floor(c.sampleRate * sec), b = c.createBuffer(2, n, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, decay); }
+    return b;
+  },
+  get live() { return !!(this.ctx && cfg.sound && this.ctx.state === 'running' && !this.paused); },
+  ok(k) { return this.live && cfg[k] !== false; },
+  apply() {
+    if (!cfg.sound) { if (this.ctx) { this.fade(0); this.stopAmb(); } return; }
+    if (!this.init()) return;
+    this.resume();
+    this.fade(cfg.volume);
+    (cfg.music || cfg.ambience || cfg.dimMusic) ? this.startAmb() : this.stopAmb();
+    if (this.amb) { this.ambLevel(st.level, false); this.setDim(st.dimOn); }
+    if (!this.connected && this.live) { this.connected = true; this.connect(); }
+  },
+  resume() { if (this.ctx && this.ctx.state !== 'running' && !this.paused) { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } },
+  unlock() { if (cfg.sound) this.apply(); },
+  pause(on) {
+    this.paused = on;
+    if (!this.ctx) return;
+    if (on) { const p = this.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } else if (cfg.sound) this.resume();
+  },
+  fade(v) { if (this.master) this.master.gain.setTargetAtTime(v * 0.85, this.ctx.currentTime, 0.08); },
+  T(d) { return this.ctx.currentTime + 0.01 + (d || 0); },
+  out(node, verb) {
+    node.connect(this.bus);
+    if (verb > 0) { const s = this.ctx.createGain(); s.gain.value = verb; node.connect(s); s.connect(this.verb); }
+  },
+  env(g, t, a, peak, d) {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t + a);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
+  },
+  tone(o) {
+    const c = this.ctx, t = this.T(o.t), a = o.a || 0.005, d = o.d || 0.5;
+    const os = c.createOscillator(); os.type = o.type || 'sine';
+    os.frequency.setValueAtTime(o.f, t);
+    if (o.f2) os.frequency.exponentialRampToValueAtTime(o.f2, t + (o.fd || a + d));
+    if (o.det) os.detune.value = o.det;
+    const g = c.createGain(); this.env(g, t, a, o.g || 0.1, d);
+    let last = os;
+    if (o.lp) {
+      const f = c.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = o.q || 0.7;
+      f.frequency.setValueAtTime(o.lp, t);
+      if (o.lp2) f.frequency.exponentialRampToValueAtTime(o.lp2, t + a + d);
+      last.connect(f); last = f;
+    }
+    last.connect(g); this.out(g, o.verb == null ? 0.2 : o.verb);
+    os.start(t); os.stop(t + a + d + 0.05);
+  },
+  noise(o) {
+    const c = this.ctx, t = this.T(o.t), a = o.a || 0.003, d = o.d || 0.2;
+    const s = c.createBufferSource(); s.buffer = this.noiseBuf; s.loop = true;
+    const f = c.createBiquadFilter(); f.type = o.type || 'bandpass'; f.Q.value = o.q || 1;
+    f.frequency.setValueAtTime(o.f || 1000, t);
+    if (o.f2) f.frequency.exponentialRampToValueAtTime(o.f2, t + a + d);
+    const g = c.createGain(); this.env(g, t, a, o.g || 0.1, d);
+    s.connect(f); f.connect(g); this.out(g, o.verb == null ? 0.2 : o.verb);
+    s.start(t, Math.random() * 1.5); s.stop(t + a + d + 0.05);
+  },
+  voice(o) {                                   // a sung vowel: two detuned saws through three formant filters
+    const c = this.ctx, t = this.T(o.t), a = o.a || 0.4, d = o.d || 1.5;
+    const F = { a: [730, 1090, 2440], o: [570, 840, 2410], u: [320, 800, 2240], e: [530, 1840, 2480], i: [300, 2200, 2900] };
+    const v1 = F[o.v || 'o'], v2 = F[o.v2 || o.v || 'o'], fs = o.fs || 1;
+    const src = c.createGain(); src.gain.value = 0.5;
+    const vib = c.createOscillator(); vib.frequency.value = o.vr || 4.6 + Math.random() * 1.2;
+    const vg = c.createGain(); vg.gain.value = o.vib == null ? 16 : o.vib; vib.connect(vg);
+    const oscs = [-1, 1].map(k => {
+      const s = c.createOscillator(); s.type = 'sawtooth';
+      s.frequency.setValueAtTime(o.f, t); if (o.f2) s.frequency.exponentialRampToValueAtTime(o.f2, t + a + d);
+      s.detune.value = k * (o.det || 7); vg.connect(s.detune); s.connect(src); return s;
+    });
+    const g = c.createGain(); this.env(g, t, a, o.g || 0.04, d);
+    [1, 0.5, 0.18].forEach((amp, i) => {
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 8 + i * 4;
+      bp.frequency.setValueAtTime(v1[i] * fs, t); bp.frequency.linearRampToValueAtTime(v2[i] * fs, t + a + d);
+      const ag = c.createGain(); ag.gain.value = amp * 3.2; src.connect(bp); bp.connect(ag); ag.connect(g);
+    });
+    let last = g;
+    if (o.pan != null && c.createStereoPanner) { const pn = c.createStereoPanner(); pn.pan.value = o.pan; g.connect(pn); last = pn; }
+    this.out(last, o.verb == null ? 0.7 : o.verb);
+    const end = t + a + d + 0.05;
+    oscs.forEach(s => { s.start(t); s.stop(end); }); vib.start(t); vib.stop(end);
+  },
+  fm(o) {                                      // metallic bell
+    const c = this.ctx, t = this.T(o.t), a = o.a || 0.002, d = o.d || 1.2;
+    const car = c.createOscillator(); car.frequency.value = o.f;
+    const mod = c.createOscillator(); mod.frequency.value = o.f * (o.ratio || 2.76);
+    const mg = c.createGain();
+    mg.gain.setValueAtTime(o.f * (o.index || 4), t); mg.gain.exponentialRampToValueAtTime(o.f * 0.05, t + a + d);
+    mod.connect(mg); mg.connect(car.frequency);
+    const g = c.createGain(); this.env(g, t, a, o.g || 0.08, d);
+    car.connect(g); this.out(g, o.verb == null ? 0.45 : o.verb);
+    car.start(t); mod.start(t); car.stop(t + a + d + 0.05); mod.stop(t + a + d + 0.05);
+  },
+  spin() {                                     // rotor whir as the iris spins up
+    if (!this.ok('sfx')) return;
+    const c = this.ctx, t = this.T();
+    const o = c.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(70, t); o.frequency.exponentialRampToValueAtTime(150, t + 0.5);
+    const f = c.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 5;
+    f.frequency.setValueAtTime(260, t); f.frequency.exponentialRampToValueAtTime(2400, t + 0.45); f.frequency.exponentialRampToValueAtTime(700, t + 1.2);
+    const am = c.createGain(); am.gain.value = 0.5;
+    const lfo = c.createOscillator(); lfo.type = 'square';
+    lfo.frequency.setValueAtTime(9, t); lfo.frequency.exponentialRampToValueAtTime(46, t + 0.45); lfo.frequency.exponentialRampToValueAtTime(14, t + 1.2);
+    const lg = c.createGain(); lg.gain.value = 0.5; lfo.connect(lg); lg.connect(am.gain);
+    const g = c.createGain(); this.env(g, t, 0.18, 0.16, 1.0);
+    o.connect(f); f.connect(am); am.connect(g); this.out(g, 0.25);
+    o.start(t); lfo.start(t); o.stop(t + 1.3); lfo.stop(t + 1.3);
+    this.noise({ type: 'lowpass', f: 260, f2: 900, q: 0.9, a: 0.3, d: 0.5, g: 0.1, verb: 0.2 });
+  },
+  activate(p, stage, struck) {                 // the "shing" when a new pattern locks in; pitch per pattern
+    if (!this.ok('sfx')) return;
+    const SC = [0, 3, 5, 7, 10, 12, 15, 17, 19];
+    const base = 196 * Math.pow(2, SC[p % SC.length] / 12) * (p >= 9 ? 0.75 : 1) * (stage >= 3 ? 0.5 : 1);
+    this.noise({ type: 'bandpass', f: 3000, q: 7, a: 0.001, d: 0.035, g: 0.1, verb: 0.3 });
+    this.fm({ f: base * 4, ratio: 2.76, index: 5, d: 1.8, g: 0.10, verb: 0.55 });
+    this.fm({ f: base * 6, ratio: 1.41, index: 3, d: 1.2, g: 0.05, verb: 0.6, t: 0.01 });
+    if (!struck) this.tone({ f: 72, f2: 31, d: 0.9, a: 0.004, g: 0.55, verb: 0.1 });   // with a strike, its drum is the thump
+    const chord = stage >= 2 ? [1, 1.189, 1.414] : [1, 1.189, 1.498];
+    chord.forEach((m, i) => this.tone({ type: 'sawtooth', f: base / 2 * m, det: (i - 1) * 7, a: 0.06, d: 1.6, g: 0.035, lp: 900, lp2: 300, verb: 0.7 }));
+  },
+  seal() {
+    if (!this.ok('sfx')) return;
+    [98, 116.5, 138.6].forEach((f, i) => this.voice({ f, f2: f * 1.5, v: 'u', v2: 'a', a: 0.8, d: 0.5, g: 0.05, det: 8 + i * 3, pan: i - 1, verb: 0.6 }));
+    [0, 0.07, 0.14].forEach((d, i) => this.fm({ t: d, f: 880 * [1, 1.26, 1.5][i], ratio: 3.5, index: 2, d: 1.4, g: 0.045, verb: 0.7 }));
+  },
+  sealHit() {
+    if (!this.ok('sfx')) return;
+    this.tone({ f: 120, f2: 44, a: 0.003, d: 0.7, g: 0.7, verb: 0.3 });
+    this.noise({ type: 'lowpass', f: 380, a: 0.002, d: 0.18, g: 0.35, verb: 0.3 });
+    this.noise({ type: 'bandpass', f: 1900, q: 9, a: 0.001, d: 0.05, g: 0.25, verb: 0.4 });
+    this.fm({ f: 1320, ratio: 2.76, index: 3, d: 2.2, g: 0.05, verb: 0.8 });
+  },
+  // ── Rendered sounds. The strike and the way home are computed sample by sample (a few ms, before they are
+  //    needed), so every layer can be shaped exactly. They go straight to the master, past the duck and the muffle.
+  pcm(dur) { const sr = this.ctx.sampleRate, n = Math.ceil(dur * sr); return { sr, n, L: new Float32Array(n), R: new Float32Array(n) }; },
+  mode(b, t0, f, amp, tau, pan = 0, bend = 0, bendT = 0.03) {   // one struck mode: a decaying sine, its pitch sagging from f*(1+bend)
+    const sr = b.sr, i0 = Math.round(t0 * sr), n = Math.min(b.n - i0, Math.ceil(tau * 6 * sr));
+    if (i0 < 0 || n <= 0) return;
+    const gl = amp * Math.cos((pan + 1) * Math.PI / 4), gr = amp * Math.sin((pan + 1) * Math.PI / 4), L = b.L, R = b.R;
+    const dec = Math.exp(-1 / (tau * sr)), bd = Math.exp(-1 / (bendT * sr)), w = 2 * Math.PI * f / sr;
+    let ph = 0, e = 1, be = bend, i = 0;
+    for (; i < n && be > 1e-4; i++) { const v = Math.sin(ph) * e; ph += w * (1 + be); be *= bd; e *= dec; L[i0 + i] += v * gl; R[i0 + i] += v * gr; }
+    const c2 = 2 * Math.cos(w); let s0 = Math.sin(ph - w), s1 = Math.sin(ph);
+    for (; i < n; i++) { const v = s1 * e, s2 = c2 * s1 - s0; s0 = s1; s1 = s2; e *= dec; L[i0 + i] += v * gl; R[i0 + i] += v * gr; }
+  },
+  burst(b, t0, o) {                            // noise, shaped: attack a, decay tau, two-pole low-pass lp -> lp2, high-pass hp
+    const sr = b.sr, i0 = Math.round(t0 * sr), n = Math.min(b.n - i0, Math.ceil((o.d || o.tau * 7) * sr));
+    if (i0 < 0 || n <= 0) return;
+    const pan = o.pan || 0, gl = o.g * Math.cos((pan + 1) * Math.PI / 4), gr = o.g * Math.sin((pan + 1) * Math.PI / 4);
+    const dec = Math.exp(-1 / (o.tau * sr)), att = o.a ? Math.exp(-1 / (o.a * sr)) : 0;
+    const lp0 = Math.min(o.lp || sr * 0.45, sr * 0.45), lp1 = Math.min(o.lp2 || lp0, sr * 0.45), hk = o.hp ? Math.exp(-2 * Math.PI * o.hp / sr) : 0;
+    let e = 1, ea = 1, y1 = 0, y2 = 0, xp = 0, h = 0, al = 0;
+    for (let i = 0; i < n; i++) {
+      if ((i & 15) === 0) al = 1 - Math.exp(-2 * Math.PI * lp0 * Math.pow(lp1 / lp0, i / n) / sr);
+      y1 += al * ((Math.random() * 2 - 1) - y1); y2 += al * (y1 - y2);
+      let v = y2;
+      if (hk) { h = hk * (h + v - xp); xp = v; v = h; }
+      v *= e * (1 - ea); e *= dec; ea *= att;
+      b.L[i0 + i] += v * gl; b.R[i0 + i] += v * gr;
+    }
+  },
+  room(b, wet, rt, damp) {                     // a small room: two diffusers into four damped feedback delays, mixed in place
+    const sr = b.sr, k = sr / 48000, D = [1031, 1327, 1523, 1871].map(d => Math.round(d * k));
+    const G = D.map(d => Math.pow(10, -3 * d / (sr * rt))), ln = D.map(d => new Float32Array(d)), p = [0, 0, 0, 0];
+    const a1 = new Float32Array(Math.round(142 * k)), a2 = new Float32Array(Math.round(379 * k)), n1 = a1.length, n2 = a2.length;
+    const [l0, l1, l2, l3] = ln, [d0, d1, d2, d3] = D, [g0, g1, g2, g3] = G, L = b.L, R = b.R, a = 1 - Math.exp(-2 * Math.PI * damp / sr);
+    let z0 = 0, z1 = 0, z2 = 0, z3 = 0, q1 = 0, q2 = 0, p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+    for (let i = 0; i < b.n; i++) {
+      let x = (L[i] + R[i]) * 0.5, d = a1[q1], v = x + 0.6 * d; a1[q1] = v; x = d - 0.6 * v; if (++q1 === n1) q1 = 0;
+      d = a2[q2]; v = x + 0.6 * d; a2[q2] = v; x = d - 0.6 * v; if (++q2 === n2) q2 = 0;
+      z0 += a * (l0[p0] - z0); z1 += a * (l1[p1] - z1); z2 += a * (l2[p2] - z2); z3 += a * (l3[p3] - z3);
+      const s = 0.5 * (z0 + z1 + z2 + z3);
+      l0[p0] = x + g0 * (z0 - s); l1[p1] = -x + g1 * (z1 - s); l2[p2] = x + g2 * (z2 - s); l3[p3] = -x + g3 * (z3 - s);
+      if (++p0 === d0) p0 = 0; if (++p1 === d1) p1 = 0; if (++p2 === d2) p2 = 0; if (++p3 === d3) p3 = 0;
+      L[i] += wet * (z0 - z2); R[i] += wet * (z1 - z3);
+    }
+  },
+  drive(b, k, peak) {                          // saturate to a given peak, so a small speaker still hears a low drum
+    let m = 1e-6; for (let i = 0; i < b.n; i++) { const v = Math.abs(b.L[i]); if (v > m) m = v; const u = Math.abs(b.R[i]); if (u > m) m = u; }
+    const s = k / m, o = peak / Math.tanh(k);
+    for (let i = 0; i < b.n; i++) { b.L[i] = Math.tanh(b.L[i] * s) * o; b.R[i] = Math.tanh(b.R[i] * s) * o; }
+  },
+  mixIn(b, x, g = 1) { for (let i = 0; i < b.n; i++) { b.L[i] += x.L[i] * g; b.R[i] += x.R[i] * g; } },
+  play(b, d, g = 1) {
+    const c = this.ctx, ab = c.createBuffer(2, b.n, b.sr);
+    ab.getChannelData(0).set(b.L); ab.getChannelData(1).set(b.R);
+    const s = c.createBufferSource(), gn = c.createGain(); gn.gain.value = g;
+    s.buffer = ab; s.connect(gn); gn.connect(this.master); s.start(this.T(d));
+  },
+  duckWorld(to, rec) {                         // the world holds its breath for the hit, then comes back
+    const p = this.duck.gain, t = this.T();
+    p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(to, t + 0.008); p.setTargetAtTime(1, t + 0.06, rec);
+  },
+  muffle(hold, open) {                         // the world heard as if through the other eye: dull, then clearing
+    const p = this.world.gain, t = this.T();
+    p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(-22, t + 0.06);
+    p.setValueAtTime(-22, t + hold); p.linearRampToValueAtTime(0, t + open);
+  },
+
+  // The strike, in time with its two impact frames: "ka" (the rim) on the white one, "don" (the skin) on the
+  // red one, the air it pushes, then the letters flung out, ticking away to both sides.
+  prepStrike(s) { this.prep = this.ok('sfx') ? { s, b: this.strikePcm(s) } : null; },
+  strike(s) {
+    if (!this.ok('sfx')) { this.prep = null; return; }
+    const b = this.prep && this.prep.s === s ? this.prep.b : this.strikePcm(s);
+    this.prep = null;
+    this.duckWorld(0.3, 0.25);
+    this.play(b, 0);
+    if (s > 1.2) this.fm({ f: 1320, ratio: 2.76, index: 3, d: 2.2, g: 0.05, verb: 0.8 });   // the seal's own bell
+  },
+  strikePcm(s) {
+    const b = this.pcm(1.8), R = Math.random, t1 = 0.055, f0 = s > 1.2 ? 52 : 61;
+    this.burst(b, 0, { tau: 0.0012, d: 0.008, g: 0.5, hp: 1800 });                                       // ka
+    [[1180, 0.3, 0.02], [2350, 0.18, 0.011], [3900, 0.1, 0.006]].forEach(([f, a, tau]) => this.mode(b, 0, f * (0.96 + 0.08 * R()), a, tau));
+    const d = this.pcm(1.8);                                                                              // don
+    [[1, 1, 0.22], [1.59, 0.55, 0.14], [2.14, 0.38, 0.1], [2.3, 0.28, 0.08], [2.65, 0.2, 0.06], [2.92, 0.13, 0.045]]
+      .forEach(([m, a, tau]) => this.mode(d, t1, f0 * m, a, tau * (0.75 + 0.25 * s), 0, 0.45, 0.04));
+    this.burst(d, t1, { tau: 0.005, d: 0.03, g: 0.7, lp: 1600 });
+    this.drive(d, 2.0, 0.5);
+    this.mixIn(b, d);
+    this.mode(b, t1, 44, 0.3, 0.26 * s, 0, 0.35, 0.12);                                                    // sub
+    this.burst(b, t1, { a: 0.008, tau: 0.17, d: 0.7, g: 0.2, lp: 1400, lp2: 140 });                       // the air it pushes
+    const N = Math.round(28 * s);                                                                         // the letters
+    for (let i = 0; i < N; i++) {
+      const t = 0.075 + 0.68 * Math.pow(R(), 1.9), k = (t - 0.075) / 0.68;
+      const pan = (R() < 0.5 ? -1 : 1) * Math.min(0.95, 0.15 + 1.2 * k) * (0.55 + 0.45 * R());
+      const heavy = R() < 0.2, f = heavy ? 650 + 650 * R() : 2400 + 3400 * R(), a = (heavy ? 0.09 : 0.06) * (1 - 0.75 * k) * (0.4 + 0.6 * R());
+      this.mode(b, t, f, a, heavy ? 0.014 : 0.004 + 0.004 * R(), pan, 0.05, 0.02);
+      this.mode(b, t, f * (1.6 + 1.1 * R()), a * 0.4, 0.003, pan);
+    }
+    this.room(b, 0.22, 1.4, 3500);
+    const fo = Math.round(0.25 * b.sr); for (let i = b.n - fo; i < b.n; i++) { const e = (b.n - i) / fo; b.L[i] *= e; b.R[i] *= e; }
+    return b;
+  },
+  inhale(d) {                                  // the breath in before the strike: the drum's ring and a rush of air, backwards
+    if (!this.ok('sfx') || d < 0.1) return;
+    const b = this.pcm(d);
+    [[61, 0.1, 0.3], [97, 0.07, 0.2], [131, 0.05, 0.14]].forEach(([f, a, tau]) => this.mode(b, 0, f, a, tau));
+    this.burst(b, 0, { tau: 0.25, d, g: 0.45, lp: 2000, lp2: 380 });
+    this.room(b, 0.3, 1.0, 2500);
+    b.L.reverse(); b.R.reverse();
+    const fi = Math.round(0.4 * b.n), fo = Math.round(0.004 * b.sr);
+    for (let i = 0; i < b.n; i++) {
+      const e = (i < fi ? (i / fi) * (i / fi) : 1) * (i > b.n - fo ? (b.n - i) / fo : 1);
+      b.L[i] *= e; b.R[i] *= e;
+    }
+    this.play(b, 0, 0.5);
+  },
+
+  // The way home. While the world is still inverted it sounds dull, as if heard through the other eye, and a
+  // glass chord plays backwards, cut off as the first card falls. Then every card lands with a clack, rolling out
+  // from the eye across the screen, the world clearing as it goes; when the board is done, home: a heartbeat,
+  // the warm chord and the chimes, forwards. Rendered when you start back (rift), played as you burst out (flaps).
+  homePcm() {
+    const b = this.pcm(2.6), R = Math.random, CUT = 0.42;
+    const ex = W / 2 + geo.eyeC[0] * U, ey = H / 2 - geo.eyeC[1] * U, mx = Math.max(ex, W - ex, 1), my = Math.max(ey, H - ey, 1);
+    const g = this.pcm(0.5);
+    [880, 1046.5, 1318.5, 1760, 2093].forEach((f, i) => {
+      const pan = (i - 2) * 0.35;
+      this.mode(g, 0, f, 0.035, 0.6, pan); this.mode(g, 0, f * 2.005, 0.012, 0.25, pan); this.mode(g, 0, f * 3.01, 0.005, 0.12, pan);
+    });
+    this.room(g, 0.5, 2.0, 7000);
+    const nC = Math.round(CUT * b.sr), fi = Math.round(0.18 * b.sr);
+    for (let i = 0; i < nC; i++) { const j = nC - 1 - i, e = i < fi ? (i / fi) * (i / fi) : 1; b.L[i] += g.L[j] * e; b.R[i] += g.R[j] * e; }
+    const bd = this.pcm(2.6);
+    for (let c = 0; c < 70; c++) {             // the same timing as the shader's, for random cells
+      const x = R() * W, y = R() * H;
+      const r = 0.58 * Math.abs(x - ex) / mx + 0.42 * Math.abs(y - ey) / my + 0.07 * R();
+      const t0 = CUT + 1.3 * Math.pow(r, 1.3) + 0.015 * R();
+      const pan = clamp((x - W / 2) / (W / 2), -1, 1) * 0.85, far = 1 - 0.3 * Math.min(r, 1), f = 1400 + 1000 * R();
+      for (let k = 1; k <= 3; k++) {           // three cards; each clacks as it lands flat, the last seats with a knock
+        const t = t0 + k * 0.065 + 0.003 * R(), last = k === 3, a = (last ? 0.11 : 0.075) * far * (0.6 + 0.4 * R());
+        this.burst(bd, t, { tau: 0.0004, d: 0.003, g: a * 1.2, pan, hp: 3000 });
+        this.mode(bd, t, f * (last ? 0.82 : 1), a, 0.009, pan);
+        this.mode(bd, t, f * (2.3 + 0.6 * R()), a * 0.4, 0.004, pan);
+        if (last) this.mode(bd, t, 300 + 180 * R(), a * 0.9, 0.022, pan);
+      }
+    }
+    this.room(bd, 0.1, 0.5, 6000);
+    this.mixIn(b, bd);
+    return b;
+  },
+  flaps() {
+    if (!this.ctx) return;
+    this.muffle(0.42, 1.9);
+    if (!this.ok('sfx')) { this.homePrep = null; return; }
+    this.play(this.homePrep || this.homePcm(), 0); this.homePrep = null;
+    const R = 1.8;
+    this.tone({ t: R, f: 62, f2: 40, a: 0.008, d: 0.18, g: 0.3, verb: 0.1 });
+    this.tone({ t: R + 0.2, f: 58, f2: 38, a: 0.008, d: 0.2, g: 0.2, verb: 0.1 });
+    [146.8, 220, 261.6, 329.6, 392].forEach((f, i) =>
+      this.voice({ t: R + 0.1 + i * 0.04, f, f2: f, v: 'a', a: 0.35, d: 2.4, g: 0.035, vib: 4, det: 4, pan: (i / 2) - 1, verb: 0.9 }));
+    const sc = [1046.5, 1174.7, 1318.5, 1568, 1760, 2093, 2349.3];
+    for (let i = 0; i < 8; i++) this.bell(R + 0.12 + i * 0.09 + Math.random() * 0.04, sc[(i * 3) % 7], 0.016, 1.8);
+  },
+
+  tick(dir) {
+    if (!this.ok('sfx')) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastTick < 0.035) return;
+    this.lastTick = now;
+    this.noise({ type: 'bandpass', f: dir > 0 ? 3600 : 2600, q: 12, a: 0.001, d: 0.03, g: 0.09, verb: 0.1 });
+  },
+  charge() {
+    if (!this.ok('sfx')) return;
+    this.noise({ type: 'bandpass', f: 200, f2: 2600, q: 3, a: 0.8, d: 0.1, g: 0.12, verb: 0.3 });
+    this.tone({ type: 'sawtooth', f: 55, f2: 110, fd: 0.9, a: 0.8, d: 0.15, g: 0.05, lp: 400, lp2: 2000, verb: 0.3 });
+  },
+  heartbeat(i) {
+    if (!this.ok('heartbeat')) return;
+    this.tone({ f: 62, f2: 40, a: 0.008, d: 0.16, g: 0.3 * i, verb: 0.05 });
+    this.tone({ t: 0.21, f: 58, f2: 38, a: 0.008, d: 0.2, g: 0.2 * i, verb: 0.05 });
+  },
+  stage(n) {                                   // a different sting for each level of wrath
+    if (!this.ok('sfx')) return;
+    if (n === 1) {
+      this.fm({ f: 98, ratio: 1.41, index: 3, d: 3.5, g: 0.12, verb: 0.7 });
+      this.voice({ f: 110, f2: 92.5, v: 'o', v2: 'u', a: 0.7, d: 1.8, g: 0.06, verb: 0.8 });
+    } else if (n === 2) {
+      [110, 155.6, 164.8].forEach((f, i) => this.tone({ type: 'sawtooth', f, det: i * 5, a: 0.9, d: 2.2, g: 0.05, lp: 200, lp2: 1800, verb: 0.7 }));
+    } else if (n === 3) {
+      for (let i = 0; i < 6; i++) this.noise({ t: i * 0.22 + Math.random() * 0.1, type: 'bandpass', f: [700, 1150, 2400][i % 3], q: 14, a: 0.05, d: 0.25, g: 0.08, verb: 0.8 });
+      this.heartbeat(1.2);
+    } else if (n >= 4) {
+      this.tone({ type: 'sawtooth', f: 55, a: 1.0, d: 2.6, g: 0.16, lp: 120, lp2: 900, verb: 0.6 });
+      this.tone({ type: 'sawtooth', f: 55.4, a: 1.0, d: 2.6, g: 0.12, lp: 120, lp2: 900, verb: 0.6 });
+      this.noise({ type: 'bandpass', f: 500, f2: 2600, q: 22, a: 0.4, d: 1.4, g: 0.09, verb: 0.7 });
+    }
+  },
+  ultimate() {                                 // the whole score, scheduled at once
+    if (!this.ok('sfx')) return;
+    const c = this.ctx, t = this.T();
+    this.noise({ type: 'bandpass', f: 180, f2: 4200, q: 2.5, a: 2.5, d: 0.1, g: 0.18, verb: 0.4 });
+    [0, 0.5, 0.92, 1.26, 1.54, 1.78, 1.98, 2.16, 2.32, 2.46].forEach((d, i) => this.tone({ t: d, f: 64, f2: 40, a: 0.006, d: 0.16, g: 0.3 + i * 0.04, verb: 0.05 }));
+    const gC = c.createGain();
+    gC.gain.setValueAtTime(0.0001, t); gC.gain.exponentialRampToValueAtTime(0.11, t + 2.6);
+    gC.gain.setValueAtTime(0.11, t + 6.8); gC.gain.exponentialRampToValueAtTime(0.0001, t + 9.0);
+    const fa = c.createBiquadFilter(); fa.type = 'bandpass'; fa.frequency.value = 720; fa.Q.value = 5;
+    const fb = c.createBiquadFilter(); fb.type = 'bandpass'; fb.frequency.value = 1180; fb.Q.value = 6;
+    fa.connect(gC); fb.connect(gC); this.out(gC, 0.8);
+    [110, 130.8, 164.8, 196, 220.5].forEach((fr, i) => {
+      const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = fr; o.detune.value = (i % 2 ? 1 : -1) * 9;
+      o.connect(fa); o.connect(fb); o.start(t); o.stop(t + 9.1);
+    });
+    this.tone({ t: 2.6, f: 95, f2: 22, a: 0.003, d: 2.6, g: 0.9, verb: 0.25 });
+    this.noise({ t: 2.6, type: 'lowpass', f: 7000, f2: 400, a: 0.002, d: 2.8, g: 0.45, verb: 0.9 });
+    [523, 740, 1108, 1568].forEach((f, i) => this.fm({ t: 2.6 + i * 0.015, f, ratio: 2.76, index: 4, d: 3.2, g: 0.06, verb: 0.9 }));
+    this.tone({ t: 2.9, f: 3520, a: 0.4, d: 4.0, g: 0.018, verb: 0.3 });
+  },
+  watcher() {
+    if (!this.ok('sfx')) return;
+    this.noise({ type: 'lowpass', f: 900, a: 0.01, d: 0.09, g: 0.05, verb: 0.5 });
+    this.tone({ f: 190, f2: 120, a: 0.01, d: 0.18, g: 0.04, verb: 0.5 });
+  },
+  glitch() {                                   // a voice skipping like a broken recording
+    if (!this.ok('glitchSound')) return;
+    const f = 110 + Math.random() * 160, v = 'aoue'[(Math.random() * 4) | 0];
+    for (let i = 0; i < 3; i++) this.voice({ t: i * 0.06, f: f * (1 + 0.06 * i), v, a: 0.005, d: 0.045, g: 0.035, vib: 0, verb: 0.25 });
+  },
+  eyes() {                                     // a hundred eyes: lids snapping open, a chorus of whispers
+    if (!this.ok('sfx')) return;
+    this.tone({ type: 'sawtooth', f: 41, a: 0.45, d: 3.3, g: 0.12, lp: 140, lp2: 520, verb: 0.5 });
+    this.tone({ type: 'sawtooth', f: 43.6, a: 0.45, d: 3.3, g: 0.1, lp: 140, lp2: 520, verb: 0.5 });
+    this.noise({ type: 'lowpass', f: 600, a: 0.002, d: 0.08, g: 0.25, verb: 0.3 });
+    for (let i = 0; i < 15; i++) {
+      const d = i * 0.05 + Math.random() * 0.02;
+      this.noise({ t: d, type: 'bandpass', f: 500 + Math.random() * 500, q: 6, a: 0.002, d: 0.03 + Math.random() * 0.03, g: 0.06 + Math.random() * 0.04, verb: 0.25 });
+      this.tone({ t: d, f: 150 + Math.random() * 90, f2: 85, a: 0.002, d: 0.07, g: 0.035, verb: 0.2 });
+    }
+    [69.3, 73.4, 103.8, 138.6].forEach((f, i) => this.voice({ t: 0.15 + i * 0.08, f, f2: f * 0.94, v: 'a', v2: 'u', a: 0.5, d: 2.6, g: 0.05, pan: (i / 1.5) - 1, verb: 0.8 }));
+    this.whisper(0.6, 2.4, 0.14);
+  },
+  whisper(t0 = 0, dur = 1.8, gain = 0.22) {   // breathy formant noise with a syllable tremolo
+    if (!this.live) return;
+    const c = this.ctx, t = this.T(t0);
+    const s = c.createBufferSource(); s.buffer = this.noiseBuf; s.loop = true;
+    const am = c.createGain(); am.gain.value = 0.5;
+    const lfo = c.createOscillator(); lfo.type = 'triangle'; lfo.frequency.value = 4 + Math.random() * 3.5;
+    const lg = c.createGain(); lg.gain.value = 0.5; lfo.connect(lg); lg.connect(am.gain);
+    [[560, 8], [1150, 9], [2450, 11], [3400, 13]].forEach(([f, q]) => {
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = q;
+      bp.frequency.setValueAtTime(f * (0.85 + Math.random() * 0.3), t);
+      bp.frequency.linearRampToValueAtTime(f * (0.75 + Math.random() * 0.5), t + dur);
+      s.connect(bp); bp.connect(am);
+    });
+    const pan = c.createStereoPanner ? c.createStereoPanner() : null;
+    const g = c.createGain(); this.env(g, t, 0.3, gain, dur);
+    am.connect(g);
+    if (pan) { pan.pan.setValueAtTime(Math.random() * 2 - 1, t); pan.pan.linearRampToValueAtTime(Math.random() * 2 - 1, t + dur); g.connect(pan); this.out(pan, 0.8); }
+    else this.out(g, 0.8);
+    s.start(t, Math.random()); s.stop(t + dur + 0.5); lfo.start(t); lfo.stop(t + dur + 0.5);
+  },
+  blinkAll() {
+    if (!this.ok('sfx')) return;
+    this.noise({ type: 'lowpass', f: 650, a: 0.003, d: 0.12, g: 0.3, verb: 0.4 });
+    this.tone({ f: 72, f2: 36, a: 0.003, d: 0.32, g: 0.4, verb: 0.3 });
+  },
+  blink() {                                    // the faint wet click of an eyelid
+    if (!this.ok('ambience')) return;
+    this.noise({ type: 'bandpass', f: 2400 + Math.random() * 800, q: 4, a: 0.001, d: 0.025, g: 0.02 + 0.03 * st.level, verb: 0.15 });
+  },
+  drip() {                                     // a drop of blood hitting the floor somewhere below
+    if (!this.ok('sfx')) return;
+    const f = 900 + Math.random() * 500;
+    this.tone({ t: 0.35, f: f, f2: f * 0.35, a: 0.002, d: 0.12, g: 0.09, verb: 0.75 });
+    this.noise({ t: 0.35, type: 'bandpass', f: 1800, q: 3, a: 0.001, d: 0.03, g: 0.04, verb: 0.6 });
+  },
+  creak() {                                    // old wood under weight: a stick-slip train of tiny bursts
+    if (!this.live) return;
+    const c = this.ctx, t = this.T(), d = 0.7 + Math.random() * 1.0;
+    const o = c.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(45 + Math.random() * 25, t);
+    o.frequency.linearRampToValueAtTime(35 + Math.random() * 35, t + d);
+    const am = c.createGain(); am.gain.setValueAtTime(0, t);
+    for (let tt = t; tt < t + d; tt += 0.016 + Math.random() * 0.03) { am.gain.setValueAtTime(1, tt); am.gain.setValueAtTime(0.12, tt + 0.01); }
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 7;
+    bp.frequency.setValueAtTime(600 + Math.random() * 600, t); bp.frequency.linearRampToValueAtTime(350 + Math.random() * 900, t + d);
+    const g = c.createGain(); this.env(g, t, 0.1, 0.07, d);
+    o.connect(am); am.connect(bp); bp.connect(g); this.out(g, 0.75);
+    o.start(t); o.stop(t + d + 0.3);
+  },
+  breath() {                                   // something breathing, close to your ear
+    if (!this.live) return;
+    this.noise({ type: 'bandpass', f: 450, f2: 1300, q: 1.3, a: 1.1, d: 0.25, g: 0.06, verb: 0.35 });
+    this.noise({ t: 1.5, type: 'bandpass', f: 1100, f2: 320, q: 1.1, a: 0.12, d: 1.7, g: 0.075, verb: 0.35 });
+  },
+  thump() {                                    // a heavy footstep far away
+    if (!this.live) return;
+    this.tone({ f: 58, f2: 33, a: 0.004, d: 0.5, g: 0.28, verb: 0.9 });
+    this.noise({ type: 'lowpass', f: 260, a: 0.003, d: 0.25, g: 0.16, verb: 0.9 });
+    if (Math.random() < 0.6) { this.tone({ t: 0.75, f: 55, f2: 33, a: 0.004, d: 0.5, g: 0.22, verb: 0.9 }); this.noise({ t: 0.75, type: 'lowpass', f: 240, a: 0.003, d: 0.25, g: 0.12, verb: 0.9 }); }
+  },
+  chime() {                                    // a music box, slightly out of tune
+    if (!this.live) return;
+    const base = 1046.5 * (Math.random() < 0.5 ? 1 : 0.75);
+    [0, 3, 6, 11, 10].slice(0, 3 + ((Math.random() * 3) | 0)).forEach((st, i) =>
+      this.fm({ t: i * (0.32 + Math.random() * 0.12), f: base * Math.pow(2, st / 12) * (1 + (Math.random() - 0.5) * 0.018), ratio: 3.01, index: 1.1, d: 2.4, g: 0.028, verb: 0.95 }));
+  },
+  ambientEvent(L) {
+    if (!this.ok('ambience')) return;
+    const pool = L < 0.25 ? ['ping', 'breath', 'creak', 'ping'] : L < 0.55 ? ['creak', 'breath', 'thump', 'chime'] : ['creak', 'breath', 'thump', 'chime', 'whisper', 'whisper'];
+    const ev = pool[(Math.random() * pool.length) | 0];
+    if (ev === 'whisper') this.whisper(0, 1.6 + Math.random(), 0.14); else this[ev]();
+  },
+  rift(enter) {                                // the crossing: a dark chord swelling, glass rising into it, a soft thump
+    if (!this.ok('sfx')) return;
+    const R = enter ? DIVE : EMERGE;
+    const chord = enter ? [110, 130.8, 164.8, 220] : [220, 261.6, 329.6, 440];        // A minor: held, never bending
+    chord.forEach((f, i) => this.voice({ f, f2: f, v: enter ? 'o' : 'a', a: R, d: 0.15, g: 0.045, det: 4, vib: 4, pan: (i / 1.5) - 1, verb: 0.7 }));
+    [880, 1046.5, 1318.5, 1760, 2093].forEach((f, i) => this.bell(R * (0.3 + 0.14 * i), f, 0.018, 1.2));
+    this.tone({ t: R, f: 55, f2: 34, a: 0.004, d: 1.2, g: 0.7, verb: 0.6 });                           // soft sub thump
+    this.noise({ t: R, type: 'lowpass', f: 260, a: 0.002, d: 0.22, g: 0.25, verb: 0.8 });             // a low thud, no hiss
+    if (enter) {                               // a quiet choir waiting on the other side
+      [73.4, 87.3, 110, 130.8, 164.8].forEach((f, i) =>
+        this.voice({ t: R + 0.08 + i * 0.05, f, f2: f, v: 'o', a: 0.9, d: 3.2, g: 0.04, vib: 4, det: 4, pan: (i / 2) - 1, verb: 0.95 }));
+    } else this.homePrep = this.homePcm();     // home is rendered now and heard as you burst out (flaps)
+  },
+  bell(t, f, g, d) {                           // a small glass bell: pure tone, its octave, a faint shimmer
+    this.tone({ t, f, a: 0.004, d, g, verb: 0.85 });
+    this.tone({ t, f: f * 2, a: 0.003, d: d * 0.5, g: g * 0.35, verb: 0.85 });
+    this.tone({ t, f: f * 3.01, a: 0.003, d: d * 0.25, g: g * 0.12, verb: 0.85 });
+  },
+  startDim() {                                 // the other side's own bed: tritone saws, a ghost whistle, breathing
+    const c = this.ctx, t = c.currentTime;
+    const mk = (type, f) => { const o = c.createOscillator(); o.type = type; o.frequency.value = f; o.start(t); return o; };
+    const g = c.createGain(); g.gain.value = 0;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 240; lp.Q.value = 5;
+    const lfo = mk('sine', 0.045), lg = c.createGain(); lg.gain.value = 130; lfo.connect(lg); lg.connect(lp.frequency);
+    const d1 = mk('sawtooth', 36.7), d2 = mk('sawtooth', 37.05), d3 = mk('sawtooth', 51.9);
+    [d1, d2, d3].forEach(o => o.connect(lp)); lp.connect(g); g.connect(this.bus);
+    const w = mk('sine', 1244.5), vib = mk('sine', 5.3), vg = c.createGain(); vg.gain.value = 8; vib.connect(vg); vg.connect(w.frequency);
+    const wan = mk('sine', 0.07), wg = c.createGain(); wg.gain.value = 70; wan.connect(wg); wg.connect(w.frequency);
+    const gw = c.createGain(); gw.gain.value = 0; w.connect(gw); this.out(gw, 0.95);
+    const ns = c.createBufferSource(); ns.buffer = this.noiseBuf; ns.loop = true; ns.start(t);
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 340; bp.Q.value = 1.2;
+    const gB = c.createGain(); gB.gain.value = 0;
+    const br = mk('sine', 0.17), bg = c.createGain(); bg.gain.value = 0; br.connect(bg); bg.connect(gB.gain);
+    ns.connect(bp); bp.connect(gB); this.out(gB, 0.6);
+    this.dimBed = { g, gw, bg, nodes: [d1, d2, d3, lfo, w, vib, wan, ns, br] };
+  },
+  setDim(on) {
+    if (!this.ctx) return;
+    if (on && !this.dimBed) this.startDim();
+    this.ambScale = on ? 0.3 : 1;
+    if (this.amb) this.ambLevel(st.level, false);
+    if (!this.dimBed) return;
+    const t = this.ctx.currentTime, b = this.dimBed;
+    const m = on && cfg.dimMusic ? 1 : 0;
+    b.g.gain.setTargetAtTime(m * 0.12, t, on ? 0.5 : 0.25);
+    b.gw.gain.setTargetAtTime(m * 0.01, t, on ? 1.5 : 0.2);
+    b.bg.gain.setTargetAtTime(m * 0.035, t, 0.8);
+  },
+  dimEvent() {
+    if (!this.ok('dimMusic')) return;
+    const r = Math.random();
+    if (r < 0.4) {                             // a music box somewhere down the tunnel, a lullaby in minor
+      const sc = [587.3, 698.5, 880, 1046.5, 1174.7], o = Math.floor(Math.random() * 2);
+      [0, 2, 1, 3, 2].forEach((k, i) => this.bell(i * 0.42, sc[(k + o) % 5], 0.02, 2.2));
+    } else if (r < 0.7) {                      // a cold, pretty chord breathing in and out
+      [293.7, 349.2, 440, 523.3].forEach((f, i) => this.voice({ f, f2: f, v: 'o', a: 1.6, d: 2.6, g: 0.02, vib: 4, det: 3, pan: (i - 1.5) * 0.5, verb: 1 }));
+    } else this.voice({ f: 523.3, f2: 523.3, v: 'u', a: 1.0, d: 2.2, g: 0.015, vib: 5, pan: Math.random() * 2 - 1, verb: 1 });   // someone humming, far away
+  },
+  beep(L) {                                    // heart-monitor beep on each beat, fading as the wrath takes over
+    if (!this.ok('heartbeat')) return;
+    const g = 0.045 * clamp(1 - (L - 0.3) / 0.35, 0, 1) * (this.ambScale || 1);
+    if (g < 0.002) return;
+    this.tone({ f: 1046.5, a: 0.004, d: 0.09, g, verb: 0.35 });
+    this.tone({ f: 2093, a: 0.004, d: 0.05, g: g * 0.25, verb: 0.2 });
+  },
+  ping() {                                     // sonar ping: something reaching for you
+    if (!this.live) return;
+    this.tone({ f: 1568, f2: 1480, a: 0.004, d: 2.2, g: 0.05, verb: 1 });
+    this.tone({ t: 0.45, f: 1568, f2: 1480, a: 0.004, d: 1.6, g: 0.018, verb: 1 });
+  },
+  connect() {                                  // on start: a monitor finding a pulse, then locking on
+    if (!this.ok('heartbeat')) return;
+    [0, 0.95, 1.7, 2.25, 2.65, 2.98].forEach((d, i) => this.tone({ t: d, f: 880 * Math.pow(2, i / 24), a: 0.004, d: 0.08, g: 0.03 + i * 0.004, verb: 0.4 }));
+    this.ping();
+    this.voice({ t: 0.2, f: 73.4, f2: 77.8, v: 'u', v2: 'o', a: 2.6, d: 1.2, g: 0.045, verb: 0.8 });
+  },
+  padStep() {                                  // the background music: a slow, evolving minor progression
+    if (!this.amb || !this.amb.pad) return;
+    const CH = [[146.8, 174.6, 220, 329.6], [116.5, 174.6, 233.1, 293.7], [130.8, 155.6, 196, 293.7], [110, 164.8, 220, 261.6]];
+    this.padI = ((this.padI || 0) + 1) % CH.length;
+    const t = this.ctx.currentTime;
+    this.amb.pad.forEach((o, i) => o.frequency.setTargetAtTime(CH[this.padI][i >> 1] * (i & 1 ? 1.004 : 0.997), t, 1.6));
+  },
+  startAmb() {                                 // ambient bed that darkens with the level
+    if (this.amb || !this.ctx) return;
+    const c = this.ctx, t = c.currentTime;
+    const mk = (type, f) => { const o = c.createOscillator(); o.type = type; o.frequency.value = f; o.start(t); return o; };
+    const gD = c.createGain(); gD.gain.value = 0;
+    const lpD = c.createBiquadFilter(); lpD.type = 'lowpass'; lpD.frequency.value = 180;
+    const d1 = mk('sine', 46), d2 = mk('triangle', 69.3);
+    d1.connect(lpD); d2.connect(lpD); lpD.connect(gD); gD.connect(this.bus);
+    const gE = c.createGain(); gE.gain.value = 0;
+    const e1 = mk('sine', 880), e2 = mk('sine', 883.6), e3 = mk('sine', 1318.5);
+    e1.connect(gE); e2.connect(gE); e3.connect(gE); this.out(gE, 0.9);
+    const ns = c.createBufferSource(); ns.buffer = this.noiseBuf; ns.loop = true; ns.start(t);
+    const bpW = c.createBiquadFilter(); bpW.type = 'bandpass'; bpW.Q.value = 6; bpW.frequency.value = 900;
+    const lfoW = mk('sine', 0.21); const lw = c.createGain(); lw.gain.value = 500; lfoW.connect(lw); lw.connect(bpW.frequency);
+    const gW = c.createGain(); gW.gain.value = 0; ns.connect(bpW); bpW.connect(gW); this.out(gW, 0.7);
+    const lpR = c.createBiquadFilter(); lpR.type = 'lowpass'; lpR.frequency.value = 70;
+    const gR = c.createGain(); gR.gain.value = 0; ns.connect(lpR); lpR.connect(gR); gR.connect(this.bus);
+    const bpN = c.createBiquadFilter(); bpN.type = 'bandpass'; bpN.Q.value = 3; bpN.frequency.value = 240;
+    const lfoN = mk('sine', 0.06); const ln = c.createGain(); ln.gain.value = 110; lfoN.connect(ln); ln.connect(bpN.frequency);
+    const gN = c.createGain(); gN.gain.value = 0; ns.connect(bpN); bpN.connect(gN); this.out(gN, 0.6);
+    const gP = c.createGain(); gP.gain.value = 0;
+    const lpP = c.createBiquadFilter(); lpP.type = 'lowpass'; lpP.frequency.value = 650; lpP.Q.value = 0.8;
+    const lfoP = mk('sine', 0.05); const lpg = c.createGain(); lpg.gain.value = 280; lfoP.connect(lpg); lpg.connect(lpP.frequency);
+    const pad = [146.8, 146.8, 174.6, 174.6, 220, 220, 329.6, 329.6].map((f, i) => mk('triangle', f * (i & 1 ? 1.004 : 0.997)));
+    pad.forEach(o => o.connect(lpP)); lpP.connect(gP); this.out(gP, 0.9);
+    this.amb = { gD, gE, gW, gR, gN, gP, pad, nodes: [d1, d2, e1, e2, e3, ns, lfoW, lfoN, lfoP, ...pad] };
+    if (st.dimOn) this.setDim(true);
+    this.ambLevel(st.level, true);
+  },
+  stopAmb() {
+    if (!this.amb) return;
+    const t = this.ctx.currentTime, a = this.amb;
+    [a.gD, a.gE, a.gW, a.gR, a.gN, a.gP].forEach(g => g.gain.setTargetAtTime(0, t, 0.2));
+    if (this.dimBed) { this.dimBed.nodes.forEach(n => n.stop(t + 1)); this.dimBed = null; }
+    a.nodes.forEach(n => n.stop(t + 1.5));
+    this.amb = null;
+  },
+  ambLevel(L, now) {
+    if (!this.amb) return;
+    const t = this.ctx.currentTime, tc = now ? 0.05 : 1.5, k0 = this.ambScale == null ? 1 : this.ambScale;
+    const k = cfg.music ? k0 : 0, ka = cfg.ambience ? k0 : 0;   // music and ambience switch separately
+    this.amb.gD.gain.setTargetAtTime(k * (0.05 + 0.04 * L), t, tc);
+    this.amb.gE.gain.setTargetAtTime(k * (L > 0.2 ? 0.006 + 0.012 * L : 0), t, tc);
+    this.amb.gW.gain.setTargetAtTime(ka * (L > 0.55 ? 0.04 * (L - 0.55) / 0.45 : 0), t, tc);
+    this.amb.gR.gain.setTargetAtTime(ka * (L > 0.75 ? 0.5 * (L - 0.75) : 0), t, tc);
+    this.amb.gN.gain.setTargetAtTime(ka * (L > 0.3 ? 0.035 * (L - 0.3) / 0.7 + 0.006 : 0.005), t, tc);
+    this.amb.gP.gain.setTargetAtTime(k * (0.02 - 0.011 * L), t, tc);
+  },
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Frame loop with an FPS cap; fully stops when paused or hidden.
+// ─────────────────────────────────────────────────────────────────────────────
+const pauseReasons = new Set();
+let raf = 0, lastFrame = 0, needsDraw = true, started = false;
+const fpsMeter = { fps: 0, ms: 0, n: 0, t0: 0, acc: 0 };
+const anyFx = () => st.fx.morph || st.fx.seal || st.fx.dim || st.fx.ult || st.fx.eyes || st.tears.length || inp.downT >= 0 || (st.flipT0 != null && st.time - st.flipT0 < FLIP_TOTAL + 0.6) || st.time - st.strikeT0 < 0.9;
+
+function frame(now) {
+  raf = requestAnimationFrame(frame);
+  let fps = clamp(cfg.fps || 60, 10, 120);
+  if (cfg.saver && !anyFx()) {                       // full rate while you move or something happens; calmer when still
+    const still = st.time - st.lastMove;
+    if (still > 30) fps = Math.min(fps, 20); else if (still > 2.5) fps = Math.min(fps, 30);
+  }
+  const interval = 1000 / fps;
+  const elapsed = now - lastFrame;
+  if (elapsed < interval - 2 && !needsDraw) return;
+  const dt = Math.min(0.1, Math.max(0, elapsed) / 1000);
+  lastFrame = now;
+  needsDraw = false;
+  const t0 = performance.now();
+  update(dt);
+  draw();
+  fpsMeter.acc += performance.now() - t0; fpsMeter.n++;
+  if (now - fpsMeter.t0 > 1000) { fpsMeter.fps = fpsMeter.n * 1000 / (now - fpsMeter.t0); fpsMeter.ms = fpsMeter.acc / fpsMeter.n; fpsMeter.n = 0; fpsMeter.acc = 0; fpsMeter.t0 = now; }
+}
+function start() {
+  if (raf || pauseReasons.size || !ready) return;
+  lastFrame = performance.now(); needsDraw = true;
+  raf = requestAnimationFrame(frame);
+}
+function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; }
+let muted = false;                                // the library's preview is silent until asked
+function setPaused(on, reason = 'host') {
+  on ? pauseReasons.add(reason) : pauseReasons.delete(reason);
+  if (pauseReasons.size) { stop(); Sound.pause(true); }
+  else { Sound.pause(muted); start(); }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Settings
+// ─────────────────────────────────────────────────────────────────────────────
+const REBUILD = ['style', 'detail', 'quality', 'edges'];
+let saveTimer = 0, lastSent = null;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const out = {};
+    for (const k in S.DEFAULTS) if (cfg[k] !== S.DEFAULTS[k]) out[k] = cfg[k];
+    const nb = nativeBridge();
+    if (nb) {
+      const changed = {};
+      for (const k in S.DEFAULTS) if (cfg[k] !== lastSent[k]) changed[k] = cfg[k];
+      lastSent = Object.assign({}, cfg);
+      nb.postMessage({ type: 'config', config: out, changed });
+    }
+    else if (!HOST) { try { localStorage.setItem(STORE_KEY, JSON.stringify(out)); } catch (e) { /* ignore */ } }
+  }, 150);
+}
+
+function applyConfig(o, src) {
+  if (!o) return;
+  const prev = Object.assign({}, cfg);
+  for (const k in o) if (k in S.DEFAULTS) cfg[k] = coerce(k, o[k]);
+  updateColors();
+  if (ready && REBUILD.some(k => cfg[k] !== prev[k])) resize();
+  if (ready && (cfg.eyes !== prev.eyes || cfg.eyeSize !== prev.eyeSize)) resize();
+  if (cfg.hud !== prev.hud) placeHud();
+  if (['sound', 'ambience', 'volume', 'music', 'heartbeat', 'dimMusic'].some(k => cfg[k] !== prev[k])) Sound.apply();
+  if (cfg.pattern !== prev.pattern && cfg.pattern !== st.modeA) { started ? doMorph(1, cfg.pattern) : setModeNow(cfg.pattern); }
+  if (cfg.pattern2 !== prev.pattern2) { st.modeB = st.prevB = cfg.pattern2 >= 0 ? wrapP(cfg.pattern2) : st.modeA; }
+  if (cfg.creep !== prev.creep || cfg.creepMinutes !== prev.creepMinutes) st.creepT = cfg.creep === prev.creep ? st.creepT : 0;
+  if (src !== 'host' && src !== 'boot') persist();
+  if (src !== 'panel') syncPanel();
+  else syncPanel(true);
+  needsDraw = true;
+}
+
+// Settings panel (browser, and the macOS app's settings window) ───────────────
+let panelOpen = false, gearTimer = 0;
+function rowHtml(it) {
+  const id = 'ce_' + it.k;
+  if (it.t === 'select') return `<div class="row"><label for="${id}">${it.label}</label><select id="${id}" data-k="${it.k}">${it.opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('')}</select></div>`;
+  if (it.t === 'range') return `<div class="row"><label for="${id}">${it.label}<output data-o="${it.k}"></output></label><input type="range" id="${id}" data-k="${it.k}" min="${it.min}" max="${it.max}" step="${it.step}"></div>`;
+  if (it.t === 'bool') return `<div class="row"><label for="${id}">${it.label}</label><label class="sw"><input type="checkbox" id="${id}" data-k="${it.k}"><i></i></label></div>`;
+  if (it.t === 'color') return `<div class="row"><label for="${id}">${it.label}</label><input type="color" id="${id}" data-k="${it.k}"></div>`;
+  return '';
+}
+function buildPanel() {
+  const acts = S.SCHEMA.find(g => g.group === 'Actions').items;
+  let h = `<header><div><h1>CRIMSON&nbsp;EYE</h1><small>GLYPHWALL &middot; v${S.VERSION}</small></div><button class="x" data-close title="Close (Esc)">&#10005;</button></header>`;
+  h += `<div class="acts">${acts.filter(a => a.act !== 'reset').map(a => `<button data-act="${a.act}">${a.label}</button>`).join('')}</div>`;
+  S.SCHEMA.forEach((g, gi) => {
+    if (g.group === 'Actions') return;
+    h += `<details class="grp"${gi < 3 ? ' open' : ''}><summary>${g.group}</summary>${g.items.map(rowHtml).join('')}</details>`;
+  });
+  h += `<div class="foot"><button data-act="reset">Reset all settings</button>
+    <p>Click: spin into the next pattern &middot; Double-click: seal &middot; Right-click: a hundred eyes &middot; Middle-click: the other side (and back) &middot; Scroll: spin &middot; Hold: ultimate<br>
+    Keys: Space next &middot; &larr; previous &middot; U ultimate &middot; E seal &middot; Y hundred eyes &middot; D other dimension &middot; S sound &middot; H HUD &middot; P settings</p></div>`;
+  panelEl.innerHTML = h;
+  panelEl.addEventListener('input', onPanelInput);
+  panelEl.addEventListener('change', onPanelInput);
+  panelEl.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.hasAttribute('data-close')) openPanel(false);
+    const act = b.getAttribute('data-act');
+    if (act) {
+      Sound.unlock();
+      runAction(act);
+      const nb = nativeBridge();
+      if (nb && act !== 'reset') nb.postMessage({ type: 'action', name: act });
+    }
+  });
+  syncPanel();
+}
+function fmtVal(it, v) { return it.step >= 1 ? String(Math.round(v)) : (+v).toFixed(it.step < 0.05 ? 2 : 2).replace(/\.?0+$/, '') || '0'; }
+function onPanelInput(e) {
+  const el = e.target, k = el.dataset && el.dataset.k;
+  if (!k || !ITEM[k]) return;
+  const it = ITEM[k];
+  let v = it.t === 'bool' ? el.checked : el.value;
+  const o = { [k]: coerce(k, v) };
+  if (it.t === 'color' && DIM_COLOR_KEYS.includes(k)) {
+    if (cfg.dimTheme !== 'custom') { const p = dimPalette(); for (const ck of DIM_COLOR_KEYS) if (ck !== k) o[ck] = p[ck]; o.dimTheme = 'custom'; }
+  } else if (it.t === 'color' && cfg.theme !== 'custom') {          // editing a colour switches the theme to Custom, starting from the theme's colours
+    const p = effectivePalette();
+    for (const ck of COLOR_KEYS) if (ck !== k) o[ck] = p[ck];
+    o.theme = 'custom';
+  }
+  if (it.t === 'range') { const out = panelEl.querySelector(`output[data-o="${k}"]`); if (out) out.textContent = fmtVal(it, v); }
+  Sound.unlock();
+  applyConfig(o, 'panel');
+}
+function syncPanel(light) {
+  if (!panelEl.firstChild) return;
+  const p = Object.assign(effectivePalette(), dimPalette());
+  panelEl.querySelectorAll('[data-k]').forEach(el => {
+    const k = el.dataset.k, it = ITEM[k];
+    if (!it || (light && document.activeElement === el)) return;
+    const v = it.t === 'color' ? p[k] : cfg[k];
+    if (it.t === 'bool') el.checked = !!v; else el.value = String(v);
+  });
+  panelEl.querySelectorAll('output[data-o]').forEach(o => { const it = ITEM[o.dataset.o]; o.textContent = fmtVal(it, cfg[it.k]); });
+}
+function openPanel(on) {
+  if (on && !panelEl.firstChild) buildPanel();
+  panelOpen = on == null ? !panelOpen : !!on;
+  if (PREVIEW) panelOpen = true;
+  panelEl.classList.toggle('open', panelOpen);
+  if (panelOpen) syncPanel();
+}
+function showGear() {
+  if (hosted || PREVIEW || panelOpen) return;
+  gearEl.style.display = 'block';
+  requestAnimationFrame(() => gearEl.classList.add('show'));
+  clearTimeout(gearTimer);
+  gearTimer = setTimeout(() => gearEl.classList.remove('show'), 2500);
+}
+gearEl.addEventListener('click', e => { e.stopPropagation(); openPanel(true); });
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Input & host integration
+// ─────────────────────────────────────────────────────────────────────────────
+const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+const inUi = e => panelEl.contains(e.target) || e.target === gearEl;
+addEventListener('pointermove', e => { if (inUi(e)) return; const [x, y] = local(e); onPointer(x, y); showGear(); }, { passive: true });
+addEventListener('pointerdown', e => { if (inUi(e)) return; const [x, y] = local(e); inputDown(e.button, x, y); });
+addEventListener('pointerup', e => inputUp(e.button));
+addEventListener('pointercancel', () => inputUp(0));
+addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });   // no autoscroll on middle-click
+addEventListener('contextmenu', e => { if (!panelEl.contains(e.target)) e.preventDefault(); });
+addEventListener('wheel', e => { if (inUi(e)) return; onWheel(e.deltaY, e.deltaMode); }, { passive: true });
+addEventListener('keydown', e => {
+  if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  const k = e.key;
+  Sound.unlock();
+  if (k === ' ' || k === 'ArrowRight' || k === 'Enter') doMorph(1);
+  else if (k === 'ArrowLeft') doMorph(-1);
+  else if (k === 'u' || k === 'U') doUltimate();
+  else if (k === 'e' || k === 'E') doSeal();
+  else if (k === 'm' || k === 'M' || k === 'd' || k === 'D') doDimension();
+  else if (k === 'y' || k === 'Y') doEyes();
+  else if (k === 's' || k === 'S') applyConfig({ sound: !cfg.sound }, 'key');
+  else if (k === 'h' || k === 'H') applyConfig({ hud: !cfg.hud }, 'key');
+  else if (k === 'p' || k === 'P' || k === ',') openPanel();
+  else if (k === 'Escape') { if (EMBED) parent.postMessage({ glyphwall: { type: 'key', key: 'Escape' } }, '*'); else openPanel(false); }
+  else if (k === 'd' || k === 'D') cfg.debug = !cfg.debug;
+  else if (k === 'l' || k === 'L') st.rage = Math.min(1, st.rage + 0.2);
+  else if (k === 'f' || k === 'F') { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); }
+  else if (/^[1-9]$/.test(k)) doMorph(1, parseInt(k, 10) - 1 + (e.shiftKey ? 9 : 0));
+});
+document.addEventListener('visibilitychange', () => setPaused(document.hidden, 'hidden'));
+let resizeTimer = 0;
+addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => ready && resize(), 120); });
+canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); stop(); });
+canvas.addEventListener('webglcontextrestored', () => { if (initGL()) { resize(); start(); } });
+
+// Native hosts (the macOS app) and scripts talk to the wallpaper through this object.
+window.CrimsonEye = {
+  version: S.VERSION, id: 'crimson-eye', name: 'Crimson Eye',
+  patterns: PATTERNS.slice(),
+  actions: () => S.SCHEMA.find(g => g.group === 'Actions').items.filter(a => a.act !== 'reset').map(a => [a.act, a.label]),
+  mute: on => { muted = !!on; Sound.pause(muted || pauseReasons.size > 0); },
+  pointer: (x, y) => onPointer(x, y),
+  input: ev => {
+    if (!ev) return;
+    if (ev.t === 'move') onPointer(ev.x, ev.y);
+    else if (ev.t === 'down') inputDown(ev.b | 0, ev.x, ev.y);
+    else if (ev.t === 'up') inputUp(ev.b | 0);
+    else if (ev.t === 'wheel') onWheel(+ev.dy || 0, ev.mode | 0);
+  },
+  action: name => { Sound.unlock(); runAction(name); },
+  set: o => applyConfig(typeof o === 'string' ? JSON.parse(o) : o, 'host'),
+  get: () => Object.assign({}, cfg),
+  pause: on => setPaused(!!on, 'host'),
+  openPanel: () => openPanel(true),
+  state: () => ({ pattern: st.modeA, name: PATTERNS[st.modeA], level: +st.level.toFixed(3), stage: STAGES[st.stage], fps: +fpsMeter.fps.toFixed(1), ms: +fpsMeter.ms.toFixed(2), grid: [grid.cols, grid.rows], audio: Sound.ctx ? Sound.ctx.state : 'none', paused: pauseReasons.size > 0 }),
+};
+
+window.Glyphwall = window.CrimsonEye;              // the name every Glyphwall wallpaper answers to
+if (EMBED) addEventListener('message', e => {      // the library talks to the wallpaper it shows
+  const m = e.source === parent && e.data && e.data.glyphwallHost;
+  if (!m) return;
+  const api = window.CrimsonEye;
+  if (m.cmd === 'mute') api.mute(m.on);
+  else if (m.cmd === 'set') api.set(m.config);
+  else if (m.cmd === 'action') api.action(m.name);
+  else if (m.cmd === 'pause') api.pause(m.on);
+  else if (m.cmd === 'panel') openPanel(m.on);
+});
+if (qp.has('debug')) window.__ce = { st, cfg, grid, geo, beArr, Sound, fpsMeter };
+
+// Lively Wallpaper (Windows). Dropdowns arrive as an index, buttons as a press.
+// Hosts send every property in one burst at start-up; a colour changed after that is the user picking it,
+// so switch to the Custom theme the way the built-in panel does.
+let hostT0 = 0;
+function hostApply(o) {
+  const now = performance.now();
+  if (!hostT0) hostT0 = now;
+  if (now - hostT0 > 1500 && cfg.theme !== 'custom') {
+    const cur = effectivePalette();
+    if (COLOR_KEYS.some(k => k in o && String(o[k]).toLowerCase() !== String(cur[k]).toLowerCase())) o = Object.assign({}, cur, o, { theme: 'custom' });
+  }
+  if (now - hostT0 > 1500 && cfg.dimTheme !== 'custom') {
+    const cur = dimPalette();
+    if (DIM_COLOR_KEYS.some(k => k in o && String(o[k]).toLowerCase() !== String(cur[k]).toLowerCase())) o = Object.assign({}, cur, o, { dimTheme: 'custom' });
+  }
+  applyConfig(o, 'host');
+}
+window.livelyPropertyListener = (name, val) => {
+  hosted = true;
+  gearEl.style.display = 'none';
+  const it = ITEM[name];
+  if (!it) return;
+  if (it.t === 'action') { runAction(it.act); return; }
+  let v = val;
+  if (it.t === 'select') { const o = it.opts[val | 0]; if (!o) return; v = o[0]; }
+  hostApply({ [name]: v });
+};
+window.livelyWallpaperPlaybackChanged = data => {
+  try { setPaused(!!JSON.parse(data).IsPaused, 'lively'); } catch (e) { /* ignore */ }
+};
+
+// Wallpaper Engine. Colours arrive as "r g b" in 0..1, combos as the option value.
+window.wallpaperPropertyListener = {
+  applyUserProperties: p => {
+    hosted = true;
+    const o = {};
+    for (const k in p) {
+      const it = ITEM[k];
+      if (!it || p[k] == null || !('value' in p[k])) continue;
+      let v = p[k].value;
+      if (it.t === 'color') { const c = String(v).split(' ').map(x => Math.round(clamp(+x, 0, 1) * 255)); v = '#' + c.map(x => x.toString(16).padStart(2, '0')).join(''); }
+      if (it.t === 'action') { if (v) runAction(it.act); continue; }
+      if (it.t === 'select') { const opt = it.opts.find(x => String(x[0]) === String(v)); if (!opt) continue; v = opt[0]; }
+      o[k] = v;
+    }
+    hostApply(o);
+  },
+  setPaused: on => setPaused(!!on, 'we'),
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Boot
+// ─────────────────────────────────────────────────────────────────────────────
+updateColors();
+lastSent = Object.assign({}, cfg);
+if (PREVIEW) document.body.classList.add('preview');
+if (initGL()) {
+  resize();
+  placeHud();
+  if (PREVIEW) openPanel(true);
+  if (qp.has('panel')) openPanel(true);
+  if (HOST && HOST.muted) window.CrimsonEye.mute(true);
+  if (cfg.sound) Sound.apply();
+  if (EMBED) parent.postMessage({ glyphwall: { type: 'ready', id: 'crimson-eye', actions: window.CrimsonEye.actions() } }, '*');
+  if (document.hidden) pauseReasons.add('hidden');
+  if (HOST && HOST.paused) pauseReasons.add('host');
+  if (qp.has('at')) {                            // deterministic still frame for previews and tests
+    const T = +qp.get('at') || 0;
+    for (let k = 0; k < T * 30; k++) update(1 / 30);
+    draw();
+    window.__frameReady = true;
+  } else start();
+  setTimeout(() => { started = true; }, 600);
+}
+})();
+</script>
+</body>
+</html>

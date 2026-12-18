@@ -1,7 +1,7 @@
 // Builds the Windows packages from web/ and the settings schema:
-//   dist/CrimsonEye-Lively.zip           – import into Lively Wallpaper (drag the zip onto Lively)
-//   dist/CrimsonEye-WallpaperEngine/     – a Wallpaper Engine "web" project folder
-// Usage: node tools/build-windows.mjs   (thumbnail.jpg / preview.gif are taken from windows/assets if present)
+//   dist/<Name>-Lively.zip               – import into Lively Wallpaper (drag the zip onto Lively)
+//   dist/<Name>-WallpaperEngine/         – a Wallpaper Engine "web" project folder
+// Usage: node tools/build-windows.mjs [wallpaper id, e.g. slipstream]   (crimson-eye when left out)
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -11,13 +11,27 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const web = path.join(root, 'web'), dist = path.join(root, 'dist'), assets = path.join(root, 'windows', 'assets');
 
-const box = {};
-vm.runInNewContext(fs.readFileSync(path.join(web, 'schema.js'), 'utf8'), box);
-const { SCHEMA, VERSION } = box.CE_SCHEMA;
+const id = process.argv[2] || 'crimson-eye';
+const box = { window: {} };
+vm.runInNewContext(fs.readFileSync(path.join(web,'catalog.js'),'utf8'), box);
+const entry = box.window.GLYPHWALL.wallpapers.find(w => w.id === id);
+if (!entry) throw new Error('Unknown wallpaper ' + id);
+const dir = path.join(web,'wallpapers',id);
+vm.runInNewContext(fs.readFileSync(path.join(dir,'schema.js'),'utf8'), box);
+const { SCHEMA, VERSION } = box.window.GW_SCHEMA || box.window.CE_SCHEMA;
+const { name:TITLE, about:DESC } = entry;
+const legacy = id === 'crimson-eye';
+const stem = TITLE.replace(/[^A-Za-z0-9]/g, '');
+const preview = legacy ? 'preview.gif' : 'thumb.jpg';
 
-const TITLE = 'Crimson Eye';
-const DESC = 'Interactive ASCII eye live wallpaper. It follows your cursor; click to spin into a new pattern, ' +
-  'double-click for the seal, right-click for a hundred eyes, middle-click to cross to the other side, hold for the ultimate.';
+function copyScene(out) {
+  fs.cpSync(dir, out, {recursive:true, filter:src=>path.basename(src) !== '.DS_Store'});
+  if (legacy) return;
+  fs.cpSync(path.join(web,'lib'),path.join(out,'lib'),{recursive:true});
+  const file = path.join(out, 'index.html');
+  fs.writeFileSync(file, fs.readFileSync(file,'utf8').replaceAll('../../lib/', 'lib/'));
+  fs.copyFileSync(path.join(root, 'THIRD-PARTY.md'),path.join(out, 'THIRD-PARTY.txt'));
+}
 
 // Lively ---------------------------------------------------------------------------------------
 function livelyProps() {
@@ -42,18 +56,18 @@ function copyAssets(dir) {
   }
 }
 
-const lively = path.join(dist, 'windows', 'lively');
+const lively = path.join(dist, 'windows', legacy ? 'lively' : id+'-lively');
 fs.rmSync(lively, { recursive: true, force: true });
 fs.mkdirSync(lively, { recursive: true });
-for (const f of ['index.html', 'schema.js']) fs.copyFileSync(path.join(web, f), path.join(lively, f));
-copyAssets(lively);
+copyScene(lively);
+if (legacy) copyAssets(lively);
 fs.writeFileSync(path.join(lively, 'LivelyInfo.json'), JSON.stringify({
-  AppVersion: '2.0.6.1', Title: TITLE, Thumbnail: 'thumbnail.jpg', Preview: 'preview.gif', Desc: DESC,
-  Author: 'Crimson Eye contributors', License: 'MIT', Contact: '', Type: 1, FileName: 'index.html',
+  AppVersion: '2.0.6.1', Title: TITLE, Thumbnail: legacy ? 'thumbnail.jpg' : preview, Preview: legacy ? preview : '', Desc: DESC,
+  Author: 'Glyphwall', License: legacy ? 'MIT' : 'See THIRD-PARTY.txt', Contact: '', Type: 1, FileName: 'index.html',
   Arguments: '--pause-event true', IsAbsolutePath: false,
 }, null, 2));
 fs.writeFileSync(path.join(lively, 'LivelyProperties.json'), JSON.stringify(livelyProps(), null, 2));
-const zip = path.join(dist, 'CrimsonEye-Lively.zip');
+const zip = path.join(dist, stem+'-Lively.zip');
 fs.rmSync(zip, { force: true });
 execFileSync('zip', ['-qr', zip, '.'], { cwd: lively });
 
@@ -71,13 +85,13 @@ function weProps() {
   out.schemecolor = { order: 0, text: 'ui_browse_properties_scheme_color', type: 'color', value: '0.8 0.1 0.08' };
   return out;
 }
-const we = path.join(dist, 'CrimsonEye-WallpaperEngine');
+const we = path.join(dist, stem+'-WallpaperEngine');
 fs.rmSync(we, { recursive: true, force: true });
 fs.mkdirSync(we, { recursive: true });
-for (const f of ['index.html', 'schema.js']) fs.copyFileSync(path.join(web, f), path.join(we, f));
-if (fs.existsSync(path.join(assets, 'preview.gif'))) fs.copyFileSync(path.join(assets, 'preview.gif'), path.join(we, 'preview.gif'));
+copyScene(we);
+if (legacy && fs.existsSync(path.join(assets, 'preview.gif'))) fs.copyFileSync(path.join(assets, 'preview.gif'), path.join(we, 'preview.gif'));
 fs.writeFileSync(path.join(we, 'project.json'), JSON.stringify({
-  title: TITLE, description: DESC, file: 'index.html', preview: 'preview.gif', type: 'web', version: 1,
+  title: TITLE, description: DESC, file: 'index.html', preview, type: 'web', version: 1,
   tags: ['Abstract', 'Relaxing'], general: { properties: weProps(), supportsaudioprocessing: false },
 }, null, 2));
 
